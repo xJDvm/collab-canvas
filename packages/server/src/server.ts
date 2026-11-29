@@ -6,6 +6,7 @@ import type { Config } from "./config.js";
 import {
   encodeServerFrame,
   errorFrame,
+  type ErrorCode,
   parseClientFrame,
   type ClientFrame,
   type HelloFrame,
@@ -274,6 +275,9 @@ class Hub {
     if (frame.type === "op") {
       if (!session.ops.tryTake(performance.now())) {
         session.send(errorFrame("rate_limited"));
+      } else if (frame.op.stamp.replica !== joined.member.replica) {
+        // A connection may only author ops under its own replica id.
+        this.#invalid(session, "invalid_op");
       } else if (joined.room.submitOp(joined.member.replica, frame.op) === "invalid") {
         session.send(errorFrame("invalid_op"));
       }
@@ -285,9 +289,10 @@ class Hub {
     }
   }
 
-  #invalid(session: Session): void {
+  /** Counts an invalid frame, answers it with `code`, and closes the connection once it has too many. */
+  #invalid(session: Session, code: ErrorCode = "invalid_frame"): void {
     session.invalidFrames += 1;
-    session.send(errorFrame("invalid_frame"));
+    session.send(errorFrame(code));
     if (session.invalidFrames >= this.#config.maxInvalidFrames) {
       session.close(CLOSE_POLICY, "too many invalid frames");
     }

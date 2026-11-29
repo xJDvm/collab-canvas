@@ -117,6 +117,42 @@ describe("createServer", () => {
     expect(a.peer.drain()).toEqual([]);
   });
 
+  it("rejects an op whose stamp names another replica without persisting or relaying it", async () => {
+    const port = await start();
+    const a = await joinTracked(port, "demo", "replica-a");
+    const b = await joinTracked(port, "demo", "replica-b");
+    const forged = makeOp("replica-c");
+    a.peer.send({ type: "op", op: forged });
+
+    expect(frameOf(await a.peer.next(), "error").code).toBe("invalid_op");
+    await sleep(50);
+    expect(b.peer.drain()).toEqual([]);
+    expect(store.load("demo").ops).toEqual([]);
+    const late = await joinTracked(port, "demo", "replica-d");
+    expect(frameOf(late.welcome, "welcome").snapshot.shapes).toEqual([]);
+  });
+
+  it("accepts an op stamped with the sender's own replica and persists it", async () => {
+    const port = await start();
+    const a = await joinTracked(port, "demo", "replica-a");
+    const b = await joinTracked(port, "demo", "replica-b");
+    const op = makeOp("replica-a");
+    a.peer.send({ type: "op", op });
+
+    expect(frameOf(await b.peer.next(), "op").op).toEqual(op);
+    expect(store.load("demo").ops).toEqual([op]);
+  });
+
+  it("counts foreign-replica ops as invalid frames and closes after the limit", async () => {
+    const port = await start({ maxInvalidFrames: 2 });
+    const { peer } = await joinTracked(port, "demo", "replica-a");
+    peer.send({ type: "op", op: makeOp("replica-b") });
+    peer.send({ type: "op", op: makeOp("replica-b") });
+    expect(frameOf(await peer.next(), "error").code).toBe("invalid_op");
+    expect(frameOf(await peer.next(), "error").code).toBe("invalid_op");
+    expect(await within(peer.closeCode, 2000, "close after foreign ops")).toBe(CLOSE_POLICY);
+  });
+
   it("welcomes a late joiner with the current full snapshot", async () => {
     const port = await start();
     const a = await joinTracked(port, "demo", "replica-a");
