@@ -125,6 +125,8 @@ describe("loadConfig", () => {
       maxPayload: 64 * 1024,
       maxConnections: 200,
       maxConnectionsPerRoom: 50,
+      maxRooms: 1000,
+      maxConnectionsPerIp: 20,
       opsPerSecond: 60,
       opsBurst: 120,
       presencePerSecond: 30,

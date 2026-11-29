@@ -21,6 +21,7 @@ export type ErrorCode =
   | "hello_required"
   | "rate_limited"
   | "room_full"
+  | "server_full"
   | "replica_in_use";
 
 /** Fixed, client-safe message for each error code. No internal detail is ever included. */
@@ -30,6 +31,7 @@ const ERROR_MESSAGES: Readonly<Record<ErrorCode, string>> = {
   hello_required: "the first frame must be hello",
   rate_limited: "too many operations, slow down",
   room_full: "the room is full",
+  server_full: "the server has reached its room limit",
   replica_in_use: "this replica id is already in the room",
 };
 

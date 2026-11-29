@@ -1,5 +1,6 @@
 import { Buffer } from "node:buffer";
 import { once } from "node:events";
+import type { IncomingMessage } from "node:http";
 import { performance } from "node:perf_hooks";
 import { WebSocket, WebSocketServer, type RawData } from "ws";
 import type { Config } from "./config.js";
@@ -45,8 +46,8 @@ export async function createServer({ config, store }: ServerOptions): Promise<Ru
     port: config.port,
     maxPayload: config.maxPayload,
   });
-  wss.on("connection", (socket: WebSocket) => {
-    hub.accept(socket);
+  wss.on("connection", (socket: WebSocket, request: IncomingMessage) => {
+    hub.accept(socket, request.socket.remoteAddress);
   });
   await once(wss, "listening");
   const address = wss.address();
@@ -90,6 +91,8 @@ class Session {
   readonly socket: WebSocket;
   readonly ops: TokenBucket;
   readonly presence: TokenBucket;
+  /** Remote address the connection was accepted from, or `undefined` if the socket had none. */
+  readonly remoteAddress: string | undefined;
   /** Time of the last pong, on the monotonic clock. */
   lastPong: number;
   /** Count of invalid frames received on this connection. */
@@ -100,8 +103,14 @@ class Session {
   closing = false;
   readonly #helloTimer: NodeJS.Timeout;
 
-  constructor(socket: WebSocket, config: Config, now: number) {
+  constructor(
+    socket: WebSocket,
+    config: Config,
+    remoteAddress: string | undefined,
+    now: number,
+  ) {
     this.socket = socket;
+    this.remoteAddress = remoteAddress;
     this.ops = new TokenBucket(config.opsPerSecond, config.opsBurst, now);
     this.presence = new TokenBucket(config.presencePerSecond, config.presencePerSecond, now);
     this.lastPong = now;
@@ -155,6 +164,8 @@ class Hub {
   readonly #config: Config;
   readonly #store: Store;
   readonly #sessions = new Set<Session>();
+  /** Open connections per remote address. An entry exists only while it has at least one. */
+  readonly #connectionsByAddress = new Map<string | undefined, number>();
   readonly #rooms = new Map<string, Room>();
   #heartbeat: NodeJS.Timeout | undefined;
 
@@ -180,8 +191,13 @@ class Hub {
     this.#rooms.clear();
   }
 
-  /** Takes ownership of a newly upgraded socket, or rejects it if the server is full. */
-  accept(socket: WebSocket): void {
+  /**
+   * Takes ownership of a newly upgraded socket, or rejects it if the server or the
+   * remote address already holds its maximum number of connections. A rejected socket
+   * is never counted, so it needs no release. Sockets without a remote address share
+   * one count.
+   */
+  accept(socket: WebSocket, remoteAddress: string | undefined): void {
     // A failing socket always emits "close" next, which runs the cleanup. The listener
     // only keeps the error from being thrown as unhandled.
     socket.on("error", () => undefined);
@@ -189,8 +205,14 @@ class Hub {
       socket.close(CLOSE_TRY_AGAIN, "server is full");
       return;
     }
-    const session = new Session(socket, this.#config, performance.now());
+    if ((this.#connectionsByAddress.get(remoteAddress) ?? 0) >= this.#config.maxConnectionsPerIp) {
+      socket.close(CLOSE_POLICY, "too many connections from this address");
+      return;
+    }
+    const session = new Session(socket, this.#config, remoteAddress, performance.now());
     this.#sessions.add(session);
+    const connections = this.#connectionsByAddress.get(remoteAddress) ?? 0;
+    this.#connectionsByAddress.set(remoteAddress, connections + 1);
     socket.on("message", (data: RawData, isBinary: boolean) => {
       this.#onMessage(session, data, isBinary);
     });
@@ -246,6 +268,11 @@ class Hub {
   #join(session: Session, hello: HelloFrame): void {
     let room = this.#rooms.get(hello.room);
     if (room === undefined) {
+      if (this.#rooms.size >= this.#config.maxRooms) {
+        session.send(errorFrame("server_full"));
+        session.close(CLOSE_TRY_AGAIN, "server is full");
+        return;
+      }
       room = Room.load(hello.room, this.#store, this.#config.maxConnectionsPerRoom);
       this.#rooms.set(hello.room, room);
     }
@@ -301,6 +328,7 @@ class Hub {
   #onClose(session: Session): void {
     session.dispose();
     this.#sessions.delete(session);
+    this.#releaseAddress(session.remoteAddress);
     if (session.joined === null) {
       return;
     }
@@ -308,6 +336,16 @@ class Hub {
     room.leave(member.replica);
     if (room.size === 0) {
       this.#rooms.delete(room.name);
+    }
+  }
+
+  /** Gives back the connection slot that `remoteAddress` took when its session was accepted. */
+  #releaseAddress(remoteAddress: string | undefined): void {
+    const count = this.#connectionsByAddress.get(remoteAddress) ?? 0;
+    if (count <= 1) {
+      this.#connectionsByAddress.delete(remoteAddress);
+    } else {
+      this.#connectionsByAddress.set(remoteAddress, count - 1);
     }
   }
 }

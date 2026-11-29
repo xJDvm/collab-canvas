@@ -14,13 +14,21 @@ import { Store } from "../src/store.js";
 import { frameOf, join, Peer, sleep, within } from "./helpers.js";
 
 const MAX_FRAME_BYTES = 64 * 1024;
+const CLOSE_NORMAL = 1000;
 const CLOSE_POLICY = 1008;
 const CLOSE_TOO_BIG = 1009;
 const CLOSE_TRY_AGAIN = 1013;
 
-/** Config for tests: ephemeral port, in-memory store, and any overrides. */
+/**
+ * Config for tests: ephemeral port, in-memory store, and any overrides. Every test client
+ * connects from 127.0.0.1, so the per-address cap is lifted unless a test sets it.
+ */
 function testConfig(overrides: Partial<Config> = {}): Config {
-  return { ...loadConfig({ HOST: "127.0.0.1", PORT: "0", DB_PATH: ":memory:" }), ...overrides };
+  return {
+    ...loadConfig({ HOST: "127.0.0.1", PORT: "0", DB_PATH: ":memory:" }),
+    maxConnectionsPerIp: 1000,
+    ...overrides,
+  };
 }
 
 /** Returns one valid create op authored by `replica`. */
@@ -379,6 +387,83 @@ describe("createServer", () => {
     expect(await within(extra.closeCode, 2000, "close after connection cap")).toBe(
       CLOSE_TRY_AGAIN,
     );
+  });
+
+  it("closes the connection beyond the per-address limit with 1008 before any hello", async () => {
+    const port = await start({ maxConnectionsPerIp: 3 });
+    for (let i = 0; i < 3; i++) {
+      await connectTracked(port);
+    }
+    const extra = await connectTracked(port);
+    expect(await within(extra.closeCode, 2000, "close after per-address cap")).toBe(
+      CLOSE_POLICY,
+    );
+  });
+
+  it("accepts a new connection from an address once one of its connections closes", async () => {
+    const port = await start({ maxConnectionsPerIp: 3 });
+    const first = await connectTracked(port);
+    for (let i = 0; i < 2; i++) {
+      await connectTracked(port);
+    }
+    first.socket.close(CLOSE_NORMAL);
+    expect(await within(first.closeCode, 2000, "close of first peer")).toBe(CLOSE_NORMAL);
+    await sleep(50);
+
+    const replacement = await joinTracked(port, "demo", "replica-a");
+    expect(replacement.welcome.type).toBe("welcome");
+  });
+
+  it("releases the slot of a connection that is dropped without a closing handshake", async () => {
+    const port = await start({ maxConnectionsPerIp: 1 });
+    const first = await connectTracked(port);
+    first.terminate();
+    await sleep(50);
+
+    const replacement = await joinTracked(port, "demo", "replica-a");
+    expect(replacement.welcome.type).toBe("welcome");
+  });
+
+  it("releases the slot of a connection the server closes for a missing hello", async () => {
+    const port = await start({ maxConnectionsPerIp: 1, helloTimeoutMs: 100 });
+    const silent = await connectTracked(port);
+    expect(await within(silent.closeCode, 2000, "close after hello timeout")).toBe(CLOSE_POLICY);
+    await sleep(50);
+
+    const replacement = await joinTracked(port, "demo", "replica-a");
+    expect(replacement.welcome.type).toBe("welcome");
+  });
+
+  it("rejects a hello that would open a room beyond the room limit with server_full", async () => {
+    const port = await start({ maxRooms: 2 });
+    await joinTracked(port, "room-a", "replica-a");
+    await joinTracked(port, "room-b", "replica-b");
+
+    const overflow = await connectTracked(port);
+    overflow.send({ type: "hello", room: "room-c", replica: "replica-c" });
+    const error = frameOf(await overflow.next(), "error");
+    expect(error).toEqual({
+      type: "error",
+      code: "server_full",
+      message: "the server has reached its room limit",
+    });
+    expect(await within(overflow.closeCode, 2000, "close after room limit")).toBe(
+      CLOSE_TRY_AGAIN,
+    );
+
+    const existing = await joinTracked(port, "room-b", "replica-d");
+    expect(existing.welcome.type).toBe("welcome");
+  });
+
+  it("opens a room again once a closed room frees a slot under the room limit", async () => {
+    const port = await start({ maxRooms: 1 });
+    const only = await joinTracked(port, "room-a", "replica-a");
+    only.peer.socket.close(CLOSE_NORMAL);
+    await within(only.peer.closeCode, 2000, "close of only member");
+    await sleep(50);
+
+    const next = await joinTracked(port, "room-b", "replica-b");
+    expect(next.welcome.type).toBe("welcome");
   });
 
   it("terminates a connection that does not answer heartbeat pings", async () => {

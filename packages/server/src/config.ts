@@ -12,6 +12,10 @@ export interface Config {
   readonly maxConnections: number;
   /** Members a single room accepts at the same time. */
   readonly maxConnectionsPerRoom: number;
+  /** Rooms held in memory at the same time. A `hello` that would open one more gets `server_full`. */
+  readonly maxRooms: number;
+  /** Connections one remote address may hold open at the same time. Excess ones are closed with 1008. */
+  readonly maxConnectionsPerIp: number;
   /** Sustained operations per second allowed per connection. */
   readonly opsPerSecond: number;
   /** Operations a connection may send in a burst before the sustained rate applies. */
@@ -32,6 +36,8 @@ const DEFAULTS = {
   maxPayload: 64 * 1024,
   maxConnections: 200,
   maxConnectionsPerRoom: 50,
+  maxRooms: 1000,
+  maxConnectionsPerIp: 20,
   opsPerSecond: 60,
   opsBurst: 120,
   presencePerSecond: 30,
