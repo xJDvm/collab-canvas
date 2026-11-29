@@ -10,7 +10,7 @@ A real-time collaborative whiteboard where every shape is a set of hand-written 
 
 The canvas is the easy part. The difficult part is making several replicas agree when messages arrive reordered, duplicated or late.
 
-- **Convergence under reordering and duplication.** Each field of a shape (`x`, `y`, `w`, `h`, `fill`, `stroke`, `z`, the points of a stroke, and a deletion tombstone) is an independent last-writer-wins register. Writes are ordered by a Lamport stamp `(lamport, replica)`. Ties on `lamport` are broken by the replica id, so the order is total and every replica picks the same winner.
+- **Convergence under reordering and duplication.** Each field of a shape (`x`, `y`, `w`, `h`, `fill`, `stroke`, `z`, the `dx` and `dy` offsets of a stroke, and a deletion tombstone) is an independent last-writer-wins register. A stroke's `points` are immutable: the create writes them and no later operation changes them. Moving a stroke writes `dx` and `dy` instead. Writes are ordered by a Lamport stamp `(lamport, replica)`. Ties on `lamport` are broken by the replica id, so the order is total and every replica picks the same winner.
 - **Idempotence.** Every operation has a unique id, `"<replica>:<lamport>"`. A replica remembers the ids it has applied and ignores repeats.
 - **Updates before creates.** An update may arrive before the create it refers to. The record is buffered and stays invisible until the create arrives, so the application order does not change the result.
 - **Deletes that stay deleted.** A delete leaves a tombstone. A shape with a tombstone is hidden whatever the stamps of its updates are, so a delete wins over concurrent updates, always. This is not a stamp-ordered delete.
@@ -53,6 +53,8 @@ The server reads three environment variables, all optional: `HOST` (default `127
 
 ## Usage
 
+The board can be exported: the **Export SVG** toolbar button downloads `whiteboard.svg`, a drawing of the current visible shapes with a viewBox fitted to them and a margin. It contains no history.
+
 The CRDT can be used without the server. This example runs inside the monorepo, because `@collab-canvas/crdt` is a private workspace package and is not published:
 
 ```ts
@@ -83,7 +85,7 @@ Wire protocol (JSON text frames). A client joins a room and then sends operation
 {"type":"presence","x":512.5,"y":240,"name":"Brave Otter 42","color":"#ff6b6b"}
 ```
 
-After a valid `hello`, the server replies with `welcome`. Its `snapshot` field is the full current state of the room, and its `ops` field is always an empty array. The server then relays `op`, `presence` and `leave` frames, and sends `error` with a fixed message and a code (`invalid_frame`, `invalid_op`, `hello_required`, `rate_limited`, `room_full`, `room_too_large`, `replica_in_use`, `server_full`).
+After a valid `hello`, the server replies with `welcome`. Its `snapshot` field is the full current state of the room, and its `ops` field is always an empty array. The server then relays `op`, `presence` and `leave` frames, and sends `error` with a fixed message and a code (`invalid_frame`, `invalid_op`, `hello_required`, `rate_limited`, `room_full`, `room_too_large`, `replica_in_use`, `server_full`). An `invalid_op` error for an operation may carry `opId`, the id of the rejected operation; the client removes that operation from its outbox. Servers that predate `opId` omit it, and the client then drops the head of its queue instead.
 
 ## Commands
 
@@ -137,6 +139,7 @@ Defaults come from `packages/server/src/config.ts` unless noted.
 | Client pending queue | 5000 operations; the oldest is dropped when full | `net.ts` |
 | Client frame size | 1 MiB of UTF-16 code units for frames from the server | `net.ts` |
 | Client reconnect delay | 500 ms, doubling, capped at 10 s | `net.ts` |
+| Cursor peers tracked by a client | 64 (`MAX_PEERS`); when full, the peer seen least recently is evicted on the client | `presence.ts` |
 
 ## Design decisions and trade-offs
 
@@ -165,9 +168,9 @@ No benchmarks have been run. This repository makes no throughput or latency clai
 - **No authentication.** A room is reachable by anyone who knows its name. Room names are capabilities. A client's identity is only the replica id it claims in `hello`; nothing verifies it, and any id that is not currently in use can be claimed.
 - **Authorship is checked against the claimed id only.** The server rejects an operation whose stamp replica differs from the replica of its connection (`invalid_op`), so a connection cannot author under another connection's id. Because the id is client-chosen, this prevents accidental mixing, not impersonation.
 - **No TLS.** The server speaks plain `ws://`. Run it behind a proxy that terminates TLS. Behind such a proxy every client shares the proxy's address, so the per-IP limit applies to all of them together.
-- **Little offline support.** Local edits made while disconnected wait in an in-memory queue of at most 5000 operations. When the queue is full, the oldest entry is dropped from the queue: it stays in the local document but is never sent. The queue is not saved across page reloads; only the display name is kept, in `sessionStorage`. Operations the server rejects stay in the queue and are sent again on every reconnect.
+- **Little offline support.** Local edits made while disconnected wait in an in-memory queue of at most 5000 operations. When the queue is full, the oldest entry is dropped from the queue: it stays in the local document but is never sent. The queue is not saved across page reloads; only the display name is kept, in `sessionStorage`. Operations the server rejects with `invalid_op` are removed from the outbox, so they are not sent again.
 - **Conflict handling is plain LWW.** A delete wins over any concurrent update. There is no merge for concurrent edits to the same field beyond the timestamp order.
-- **Strokes cannot be moved.** A stroke's points are fixed when it is created.
+- **A stroke's points are fixed; a stroke moves by offset.** Dragging a stroke with the select tool writes last-writer-wins `dx` and `dy` registers on it. Rendering, hit testing and SVG export add these offsets to the points (absent means 0). The points themselves are never edited, so a move is a translation of the whole stroke, not a change to its shape.
 - **Room-level denial of service.** Every accepted operation adds its id to the room's seen set, and the welcome snapshot carries that set. One member can therefore keep sending operations (60 per second sustained per connection) and push a room's welcome toward the 1 MiB cap. Once it is over the cap, new joins get `room_too_large`, while existing members keep working. Apart from that cap, the room's state has no size limit.
 - **Compaction keeps only recent history.** After each snapshot, older operations and older snapshots are deleted, so the log does not hold the full history of a room. Anything that needs older operations cannot be rebuilt from the database.
 - **Compaction weakens duplicate detection for old operations.** The unique constraint on op ids covers only the rows still in the log. A client that resends an operation whose row was compacted gets a new log row. The document ignores the replay, because its seen set is kept in the snapshot, so the operation is not broadcast. The log is therefore not deduplicated.
@@ -185,7 +188,6 @@ Planned for later versions, in no fixed order:
 - Offline edits and reconnection with per-replica version vectors and delta sync.
 - A time-travel slider over the operation log.
 - Per-user undo.
-- SVG export.
 - Latency and throughput metrics, measured rather than estimated.
 - Dockerfile and Compose setup.
 

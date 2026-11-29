@@ -12,7 +12,7 @@ What it shows a senior reviewer: applied distributed-systems reasoning (causalit
 - Tests: unit + fast-check convergence properties (crdt), server integration tests over real sockets, one Playwright e2e with two browser contexts that converge.
 - `npm run dev` starts server + web. README with screenshots captured by Playwright. CI on Node 22 and 24.
 
-**Later nights:** offline edits + reconnection with per-replica version vectors and delta sync, time-travel slider over the op log, per-user undo, SVG export, latency metrics, Dockerfile/compose.
+**Later nights:** offline edits + reconnection with per-replica version vectors and delta sync, time-travel slider over the op log, per-user undo, latency metrics, Dockerfile/compose.
 
 ## Architecture
 ```
@@ -35,11 +35,11 @@ flowchart LR
 ### CRDT model (`packages/crdt`)
 - **Replica id**: random string chosen by the client (`crypto.randomUUID()`), validated by the server (≤ 64 chars, `[A-Za-z0-9_-]`).
 - **Hybrid stamp** `Stamp = { lamport: number; replica: string }`, total order: compare `lamport`, then `replica` lexicographically. `Clock` holds the local lamport counter; `tick()` returns a new stamp, `observe(stamp)` sets `lamport = max(local, remote)`.
-- **Document** = map `shapeId → ShapeRecord`. Each shape is a set of independent **LWW registers**, one per field: `kind` (immutable, set on create), `x`, `y`, `w`, `h`, `points` (stroke, immutable after create), `fill`, `stroke`, `z` (fractional number for z-order), plus a **tombstone** `deleted` register.
+- **Document** = map `shapeId → ShapeRecord`. Each shape is a set of independent **LWW registers**, one per field: `kind` (immutable, set on create), `x`, `y`, `w`, `h`, `points` (stroke, immutable after create), `fill`, `stroke`, `z` (fractional number for z-order), `dx` and `dy` (stroke move offsets, absent means 0), plus a **tombstone** `deleted` register.
 - **Ops** (JSON-serialisable, each carries a unique `id = "<replica>:<lamport>"` and `stamp`):
   - `create { shape: ShapeInit }` — sets all registers with the op's stamp.
-  - `update { shapeId, fields: Partial<MutableFields> }` — LWW per field.
-  - `delete { shapeId }` — sets tombstone; delete wins over concurrent updates only if its stamp is greater (plain LWW, documented). Tombstones are kept so late updates cannot resurrect.
+  - `update { shapeId, fields: Partial<MutableFields> }` — LWW per field. `MutableFields` includes `dx` and `dy`: strokes carry LWW `dx`/`dy` offsets (absent means 0) for moves; the points are not changed.
+  - `delete { shapeId }` — sets tombstone; delete always wins: a shape with a tombstone is hidden whatever the stamps of its updates are (`toShape` in `doc.ts` never compares them with the delete stamp). Tombstones are kept so late updates cannot resurrect.
   - Update to an unknown shape is buffered as register values (the record is created lazily, `kind` unknown → not rendered until the create arrives). This makes application order-independent.
 - **Invariants** (tested):
   1. Commutativity/convergence: any permutation of the same op set yields an identical `snapshot()`.
