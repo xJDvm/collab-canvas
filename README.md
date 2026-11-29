@@ -83,7 +83,7 @@ Wire protocol (JSON text frames). A client joins a room and then sends operation
 {"type":"presence","x":512.5,"y":240,"name":"Brave Otter 42","color":"#ff6b6b"}
 ```
 
-After a valid `hello`, the server replies with `welcome`. Its `snapshot` field is the full current state of the room, and its `ops` field is always an empty array. The server then relays `op`, `presence` and `leave` frames, and sends `error` with a fixed message and a code (`invalid_frame`, `invalid_op`, `hello_required`, `rate_limited`, `room_full`, `replica_in_use`).
+After a valid `hello`, the server replies with `welcome`. Its `snapshot` field is the full current state of the room, and its `ops` field is always an empty array. The server then relays `op`, `presence` and `leave` frames, and sends `error` with a fixed message and a code (`invalid_frame`, `invalid_op`, `hello_required`, `rate_limited`, `room_full`, `room_too_large`, `replica_in_use`, `server_full`).
 
 ## Commands
 
@@ -117,7 +117,10 @@ Defaults come from `packages/server/src/config.ts` unless noted.
 | --- | --- | --- |
 | Inbound frame size | 64 KiB (`maxPayload`; the parser also counts UTF-8 bytes) | `ws` and `parseClientFrame` |
 | Connections per server | 200 (`maxConnections`); extra connections are closed with 1013 | `server.ts` |
+| Connections per IP | 20 (`maxConnectionsPerIp`), counted by the TCP peer address; extra connections are closed with 1008 | `server.ts` |
+| Rooms per server | 1000 (`maxRooms`); a `hello` that would open one more room gets `server_full` and the connection is closed with 1013 | `server.ts` |
 | Members per room | 50 (`maxConnectionsPerRoom`); further joins get `room_full` | `room.ts` |
+| Welcome size | 1 MiB of UTF-16 code units (`MAX_SERVER_FRAME_CHARS`); a join whose welcome would be larger gets `room_too_large` and the connection is closed with 1009 | `room.ts`, `protocol.ts` |
 | Operations per connection | 60 per second sustained, burst 120; excess gets `rate_limited` and is not stored | `rate-limit.ts` (`TokenBucket`), `server.ts` |
 | Presence per connection | 30 per second; excess is dropped silently | `rate-limit.ts` (`TokenBucket`), `server.ts` |
 | Heartbeat | ping every 15 s; connection terminated after 30 s without a pong | `config.ts` values, `server.ts` logic |
@@ -130,7 +133,7 @@ Defaults come from `packages/server/src/config.ts` unless noted.
 | Stroke points | at most 2000 | `validate.ts` |
 | Colours | `#rrggbb`, lowercase | `validate.ts`, `protocol.ts` |
 | Presence name | at most 32 code points | `protocol.ts` |
-| Snapshot interval | every 500 operations per room | `store.ts` |
+| Snapshot interval and compaction | a snapshot every 500 operations per room. After each new snapshot, older operations and older snapshots are deleted; the newest snapshot and the operations after the one before it are kept | `store.ts` |
 | Client pending queue | 5000 operations; the oldest is dropped when full | `net.ts` |
 | Client frame size | 1 MiB of UTF-16 code units for frames from the server | `net.ts` |
 | Client reconnect delay | 500 ms, doubling, capped at 10 s | `net.ts` |
@@ -142,7 +145,7 @@ Defaults come from `packages/server/src/config.ts` unless noted.
 - **Delete wins over every update.** A shape with a tombstone is hidden in the visibility check (`toShape` in `packages/crdt/src/doc.ts`). Update stamps are not compared with the delete stamp, so a delete wins over concurrent updates and also over later ones. This is simpler than per-field delete semantics, but it means an update can never undo a delete.
 - **The server persists before it applies.** The database's unique constraint on op ids decides whether an operation is a duplicate. An operation the document refuses stays in the log and is skipped on every later load, so memory and log agree.
 - **Rooms are dropped from memory when empty.** They are rebuilt from the latest snapshot plus the operations after it.
-- **Welcome sends the full snapshot.** The `welcome` frame carries the full current state of the room, and its `ops` field is always empty. This is simpler than snapshot-plus-delta, but the welcome frame grows with the room. The 64 KiB limit applies only to inbound frames, so the server does not check the size of this one.
+- **Welcome sends the full snapshot.** The `welcome` frame carries the full current state of the room, and its `ops` field is always empty. This is simpler than snapshot-plus-delta, but the welcome frame grows with the room. The server checks the size of this frame before a member joins: if it would exceed 1 MiB of UTF-16 code units, the join is refused with `room_too_large`.
 - **Presence is not part of the document.** Cursor updates are throttled and dropped when the rate is exceeded. They are never stored.
 - **`node:sqlite` instead of a native addon.** There is no native build step. The cost is the experimental warning on Node 22.
 - **Hand-written validation instead of a schema library.** Every accepted value is rebuilt from a whitelist, and the parser never throws on hostile input. Property-based tests with generated inputs check this.
@@ -159,14 +162,17 @@ No benchmarks have been run. This repository makes no throughput or latency clai
 
 ## Limitations
 
-- **No authentication.** A room is reachable by anyone who knows its name. Room names are capabilities.
-- **Operation authorship is trusted.** The server checks that an operation's stamp is well formed, but not that its replica id matches the connection that sent it. An authenticated member could therefore submit operations under another replica's id. This is harmless today only because there is no authentication; it must be fixed before any is added.
-- **No TLS.** The server speaks plain `ws://`. Run it behind a proxy that terminates TLS.
+- **No authentication.** A room is reachable by anyone who knows its name. Room names are capabilities. A client's identity is only the replica id it claims in `hello`; nothing verifies it, and any id that is not currently in use can be claimed.
+- **Authorship is checked against the claimed id only.** The server rejects an operation whose stamp replica differs from the replica of its connection (`invalid_op`), so a connection cannot author under another connection's id. Because the id is client-chosen, this prevents accidental mixing, not impersonation.
+- **No TLS.** The server speaks plain `ws://`. Run it behind a proxy that terminates TLS. Behind such a proxy every client shares the proxy's address, so the per-IP limit applies to all of them together.
 - **Little offline support.** Local edits made while disconnected wait in an in-memory queue of at most 5000 operations. When the queue is full, the oldest entry is dropped from the queue: it stays in the local document but is never sent. The queue is not saved across page reloads; only the display name is kept, in `sessionStorage`. Operations the server rejects stay in the queue and are sent again on every reconnect.
 - **Conflict handling is plain LWW.** A delete wins over any concurrent update. There is no merge for concurrent edits to the same field beyond the timestamp order.
 - **Strokes cannot be moved.** A stroke's points are fixed when it is created.
-- **Some limits are missing.** Only the total connection count and the members per room are capped. There is no per-IP limit and no cap on the number of rooms. The op log of a room grows without bound: snapshots are taken every 500 operations, but old operations are never deleted.
-- **Large rooms can fail to join.** The welcome frame carries the whole snapshot. The server does not check outgoing frame size, but the client ignores any server frame above 1 MiB of UTF-16 code units (`parseServerFrame` in `packages/web/src/net.ts`). If a welcome is that large, the client drops it, keeps the socket open and stays in the `connecting` state. It does not retry, and the room is not usable from that page.
+- **Room-level denial of service.** Every accepted operation adds its id to the room's seen set, and the welcome snapshot carries that set. One member can therefore keep sending operations (60 per second sustained per connection) and push a room's welcome toward the 1 MiB cap. Once it is over the cap, new joins get `room_too_large`, while existing members keep working. Apart from that cap, the room's state has no size limit.
+- **Compaction keeps only recent history.** After each snapshot, older operations and older snapshots are deleted, so the log does not hold the full history of a room. Anything that needs older operations cannot be rebuilt from the database.
+- **Compaction weakens duplicate detection for old operations.** The unique constraint on op ids covers only the rows still in the log. A client that resends an operation whose row was compacted gets it stored and broadcast again. The document ignores it, because its seen set is kept in the snapshot, but the log and the broadcast are not deduplicated.
+- **Limits are fixed.** Only `HOST`, `PORT` and `DB_PATH` can be set from the environment. The connection, room, per-IP and welcome limits take the defaults in `packages/server/src/config.ts`.
+- **Joins are refused above 1 MiB.** The welcome frame carries the whole snapshot. When it would exceed `MAX_SERVER_FRAME_CHARS` (1 MiB of UTF-16 code units, shared by client and server), the server sends `room_too_large` and closes the connection with 1009. The client then shows the `room too large` state and does not reconnect. Other rooms are not affected.
 - **No schema migrations.** SQLite tables are created with `CREATE TABLE IF NOT EXISTS`. A database written by a future version is not upgraded automatically.
 - **Node version is not enforced.** `node:sqlite` needs Node 22.13 or newer, but the root `package.json` declares `"engines": { "node": ">=22" }`. Tightening it to `>=22.13` is a known gap.
 - **Replica ids are unique only among current members.** A replica id is rejected while another connection with that id is in the room. Once that member leaves, the id can be used again.

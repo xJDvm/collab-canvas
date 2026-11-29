@@ -66,11 +66,11 @@ flowchart LR
 JSON text frames, max 64 KiB. Client → server: `hello {room, replica}`, `op {op}`, `presence {x, y, name, color}`. Server → client: `welcome {snapshot, ops}` (snapshot + ops since snapshot), `op {op}`, `presence {replica, ...}`, `leave {replica}`, `error {code, message}`. Every inbound frame is parsed with a hand-written validator; invalid → `error` and, after 5 invalid frames, close with 1008.
 
 ### Server
-- `ws` on `127.0.0.1:8787` by default (`HOST`/`PORT` env). `maxPayload` 64 KiB, max 200 connections total and 50 per room, room name `^[a-z0-9-]{1,32}$`.
+- `ws` on `127.0.0.1:8787` by default (`HOST`/`PORT` env). `maxPayload` 64 KiB, max 200 connections total, 20 per remote address and 50 per room, max 1000 rooms, welcome frame max 1 MiB (`MAX_SERVER_FRAME_CHARS`), room name `^[a-z0-9-]{1,32}$`.
 - Token-bucket rate limit per connection: 60 ops/s burst 120; presence throttled to 30/s (excess dropped silently).
 - Heartbeat ping every 15 s, terminate if no pong in 30 s. Hello must arrive within 5 s.
 - `Room` keeps an in-memory `Doc` (server replica `"server"` only applies, never authors), broadcasts ops to other members, appends to store.
-- `Store` (`node:sqlite`, `DatabaseSync`): tables `ops(room, seq INTEGER, id TEXT UNIQUE, json TEXT)` and `snapshots(room, seq, json)`. Snapshot every 500 ops; on room load: latest snapshot + ops after it. `:memory:` in tests. Prepared statements only.
+- `Store` (`node:sqlite`, `DatabaseSync`): tables `ops(room, seq INTEGER, id TEXT UNIQUE, json TEXT)` and `snapshots(room, seq, json)`. Snapshot every 500 ops; each new snapshot compacts the log (older ops and snapshots are deleted, the newest snapshot and the ops after the one before it are kept); on room load: latest snapshot + ops after it. `:memory:` in tests. Prepared statements only.
 - Graceful shutdown on SIGINT/SIGTERM.
 
 ### Web client
@@ -92,7 +92,7 @@ JSON text frames, max 64 KiB. Client → server: `hello {room, replica}`, `op {o
 
 ## Security risks
 - Untrusted JSON from the network → strict validation, size caps, no prototype-pollution paths (validated objects are rebuilt field by field, never spread from input; reject `__proto__` keys implicitly by whitelisting).
-- DoS: payload cap, rate limits, connection/room caps, hello timeout, heartbeat.
+- DoS: payload cap, rate limits, connection, per-IP and room-count caps, welcome size cap, hello timeout, heartbeat. A member can still grow a room's seen set toward the welcome cap; see the README Limitations.
 - Persistence: parameterised SQL only.
 - Bind to `127.0.0.1` by default; no auth in MVP (documented limitation: rooms are capability-by-name).
 - Rendering: canvas only, no `innerHTML`; user names rendered as text and capped at 32 chars.
