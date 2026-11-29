@@ -1,4 +1,4 @@
-import { Doc, type DocSnapshot } from "@collab-canvas/crdt";
+import { Doc, type DocSnapshot, type Op } from "@collab-canvas/crdt";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CURSOR_TTL_MS, PRESENCE_INTERVAL_MS } from "../src/presence.js";
 import { Connection, type ConnectionOptions, type ConnectionView } from "../src/net.js";
@@ -255,6 +255,34 @@ describe("pending operations", () => {
     vi.advanceTimersByTime(BASE_DELAY_MS);
     const welcomed = joinWith(EMPTY_SNAPSHOT);
     expect(opFrames(welcomed)).toHaveLength(0);
+    connection.close();
+  });
+
+  it("does not resend an op the server rejected, after reconnect", () => {
+    const { connection } = setup();
+    connection.start();
+    joinWith(EMPTY_SNAPSHOT);
+    const rejected = connection.createShape(rect);
+    const kept = connection.createShape({ ...rect, z: 2 });
+    latest().receive({ type: "error", code: "invalid_op", message: "nope", opId: rejected.id });
+    latest().drop();
+    vi.advanceTimersByTime(BASE_DELAY_MS);
+    const welcomed = joinWith(EMPTY_SNAPSHOT);
+    expect(opFrames(welcomed).map((frame) => (frame.op as Op).id)).toEqual([kept.id]);
+    connection.close();
+  });
+
+  it("falls back to the oldest pending op when an invalid_op error names none", () => {
+    const { connection } = setup();
+    connection.start();
+    joinWith(EMPTY_SNAPSHOT);
+    connection.createShape(rect);
+    const second = connection.createShape({ ...rect, z: 2 });
+    latest().receive({ type: "error", code: "invalid_op", message: "nope" });
+    latest().drop();
+    vi.advanceTimersByTime(BASE_DELAY_MS);
+    const welcomed = joinWith(EMPTY_SNAPSHOT);
+    expect(opFrames(welcomed).map((frame) => (frame.op as Op).id)).toEqual([second.id]);
     connection.close();
   });
 

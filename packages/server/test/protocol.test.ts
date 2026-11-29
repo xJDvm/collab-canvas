@@ -3,6 +3,7 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import {
   encodeServerFrame,
+  errorFrame,
   invalidFrameError,
   parseClientFrame,
   type ServerFrame,
@@ -299,6 +300,20 @@ describe("encodeServerFrame", () => {
       code: "invalid_frame",
       message: "invalid frame",
     });
+  });
+
+  it("encodes an error with the rejected op id", () => {
+    const frame = { ...errorFrame("invalid_op"), opId: "replica-a:3" };
+    expect(JSON.parse(encodeServerFrame(frame))).toEqual({
+      type: "error",
+      code: "invalid_op",
+      message: "the operation cannot be applied",
+      opId: "replica-a:3",
+    });
+  });
+
+  it("omits opId from an error that names no op", () => {
+    expect(JSON.parse(encodeServerFrame(errorFrame("room_full")))).not.toHaveProperty("opId");
   });
 
   it("writes only whitelisted keys even when the frame carries extras", () => {

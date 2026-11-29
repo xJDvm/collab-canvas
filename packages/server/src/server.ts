@@ -313,9 +313,9 @@ class Hub {
         session.send(errorFrame("rate_limited"));
       } else if (frame.op.stamp.replica !== joined.member.replica) {
         // A connection may only author ops under its own replica id.
-        this.#invalid(session, "invalid_op");
+        this.#invalid(session, "invalid_op", frame.op.id);
       } else if (joined.room.submitOp(joined.member.replica, frame.op) === "invalid") {
-        session.send(errorFrame("invalid_op"));
+        session.send(errorFrame("invalid_op", frame.op.id));
       }
       return;
     }
@@ -325,10 +325,13 @@ class Hub {
     }
   }
 
-  /** Counts an invalid frame, answers it with `code`, and closes the connection once it has too many. */
-  #invalid(session: Session, code: ErrorCode = "invalid_frame"): void {
+  /**
+   * Counts an invalid frame, answers it with `code` (naming `opId` when the frame
+   * was an op), and closes the connection once it has too many.
+   */
+  #invalid(session: Session, code: ErrorCode = "invalid_frame", opId?: string): void {
     session.invalidFrames += 1;
-    session.send(errorFrame(code));
+    session.send(errorFrame(code, opId));
     if (session.invalidFrames >= this.#config.maxInvalidFrames) {
       session.close(CLOSE_POLICY, "too many invalid frames");
     }

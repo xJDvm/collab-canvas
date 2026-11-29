@@ -93,11 +93,15 @@ export interface LeaveFrame {
   readonly replica: string;
 }
 
-/** Server reports a rejected or failed request. */
+/**
+ * Server reports a rejected or failed request. For an `invalid_op` answer to an
+ * op frame, `opId` is the id of the rejected operation; other errors omit it.
+ */
 export interface ErrorFrame {
   readonly type: "error";
   readonly code: ErrorCode;
   readonly message: string;
+  readonly opId?: string;
 }
 
 /** Any frame a client may send. */
@@ -213,13 +217,23 @@ export function encodeServerFrame(frame: ServerFrame): string {
     case "leave":
       return JSON.stringify({ type: frame.type, replica: frame.replica });
     case "error":
-      return JSON.stringify({ type: frame.type, code: frame.code, message: frame.message });
+      // JSON.stringify omits `opId` when it is undefined, so older frames keep their shape.
+      return JSON.stringify({
+        type: frame.type,
+        code: frame.code,
+        message: frame.message,
+        opId: frame.opId,
+      });
   }
 }
 
-/** Builds the error frame for `code` with its fixed message. */
-export function errorFrame(code: ErrorCode): ErrorFrame {
-  return { type: "error", code, message: ERROR_MESSAGES[code] };
+/**
+ * Builds the error frame for `code` with its fixed message. `opId` names the
+ * rejected operation and is omitted when not given.
+ */
+export function errorFrame(code: ErrorCode, opId?: string): ErrorFrame {
+  const frame = { type: "error" as const, code, message: ERROR_MESSAGES[code] };
+  return opId === undefined ? frame : { ...frame, opId };
 }
 
 /** The error sent in reply to a frame that failed {@link parseClientFrame}. */

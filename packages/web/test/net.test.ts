@@ -5,6 +5,7 @@ import {
   MAX_PENDING_OPS,
   appendPending,
   backoffDelay,
+  dropRejected,
   parseServerFrame,
   prunePending,
   roomFromHash,
@@ -139,6 +140,34 @@ describe("parseServerFrame", () => {
     expect(parseServerFrame(JSON.stringify({ type: "error", code: "invalid_op" }))).toBeNull();
   });
 
+  it("accepts an error frame that names the rejected op, and one that does not", () => {
+    const op = sampleOp("alpha");
+    expect(
+      parseServerFrame(
+        JSON.stringify({ type: "error", code: "invalid_op", message: "nope", opId: op.id }),
+      ),
+    ).toEqual({ type: "error", code: "invalid_op", message: "nope", opId: op.id });
+    expect(
+      parseServerFrame(JSON.stringify({ type: "error", code: "room_full", message: "full" })),
+    ).toEqual({ type: "error", code: "room_full", message: "full" });
+  });
+
+  it("rejects an error frame whose opId is not a bounded string", () => {
+    const base = { type: "error", code: "invalid_op", message: "nope" };
+    const bad = [
+      { ...base, opId: null },
+      { ...base, opId: 7 },
+      { ...base, opId: ["alpha:1"] },
+      { ...base, opId: "x".repeat(129) },
+    ];
+    for (const value of bad) {
+      expect(parseServerFrame(JSON.stringify(value))).toBeNull();
+    }
+    expect(
+      parseServerFrame(JSON.stringify({ ...base, opId: "x".repeat(128) })),
+    ).toMatchObject({ opId: "x".repeat(128) });
+  });
+
   it("rejects invalid JSON, non-objects and arrays", () => {
     expect(parseServerFrame("{not json")).toBeNull();
     expect(parseServerFrame("")).toBeNull();
@@ -230,6 +259,45 @@ describe("prunePending", () => {
   it("keeps everything when no id is acknowledged", () => {
     const pending = [sampleOp("alpha"), sampleOp("alpha")];
     expect(prunePending(pending, ["gamma:1"])).toEqual(pending);
+  });
+});
+
+describe("dropRejected", () => {
+  const queue = (ids: readonly string[]): Op[] => ids.map((id) => ({ id }) as Op);
+  const idsOf = (ops: readonly Op[]): string[] => ops.map((op) => op.id);
+
+  it("removes exactly the named op and keeps the order of the rest", () => {
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(fc.stringMatching(/^[a-z]{1,4}:[0-9]{1,3}$/), { minLength: 1, maxLength: 30 }),
+        fc.nat(),
+        (ids, index) => {
+          const target = ids[index % ids.length] ?? "";
+          const kept = dropRejected(queue(ids), target);
+          expect(idsOf(kept)).toEqual(ids.filter((id) => id !== target));
+        },
+      ),
+    );
+  });
+
+  it("removes the oldest op when the error names none (in-order fallback)", () => {
+    expect(idsOf(dropRejected(queue(["a:1", "a:2", "a:3"]), undefined))).toEqual(["a:2", "a:3"]);
+  });
+
+  it("leaves the queue unchanged when the named op is not queued", () => {
+    expect(idsOf(dropRejected(queue(["a:1", "a:2"]), "b:9"))).toEqual(["a:1", "a:2"]);
+  });
+
+  it("does nothing on an empty queue, with or without an id", () => {
+    expect(dropRejected([], undefined)).toEqual([]);
+    expect(dropRejected([], "a:1")).toEqual([]);
+  });
+
+  it("returns a new array and leaves the input untouched", () => {
+    const pending = queue(["a:1", "a:2"]);
+    const kept = dropRejected(pending, undefined);
+    expect(kept).not.toBe(pending);
+    expect(idsOf(pending)).toEqual(["a:1", "a:2"]);
   });
 });
 

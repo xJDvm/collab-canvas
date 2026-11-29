@@ -45,6 +45,13 @@ const MAX_RETRY_MS = 10_000;
  */
 export const MAX_PENDING_OPS = 5000;
 
+/**
+ * Largest accepted `opId` in an error frame, in UTF-16 code units. An op id is
+ * `<replica>:<lamport>`: a replica id of at most 64 characters, a colon, and at
+ * most 16 digits.
+ */
+const MAX_OP_ID_CHARS = 128;
+
 /** How often expired remote cursors are removed, in milliseconds. */
 const CURSOR_SWEEP_MS = 1000;
 
@@ -91,7 +98,13 @@ export type ServerFrame =
   | { readonly type: "op"; readonly op: unknown }
   | { readonly type: "presence"; readonly cursor: Cursor }
   | { readonly type: "leave"; readonly replica: string }
-  | { readonly type: "error"; readonly code: string; readonly message: string };
+  | {
+      readonly type: "error";
+      readonly code: string;
+      readonly message: string;
+      /** Id of the rejected operation, when the server names it. */
+      readonly opId?: string;
+    };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -152,9 +165,15 @@ function parseLeave(value: Record<string, unknown>): ServerFrame | null {
 }
 
 function parseError(value: Record<string, unknown>): ServerFrame | null {
-  const { code, message } = value;
-  return typeof code === "string" && typeof message === "string"
-    ? { type: "error", code, message }
+  const { code, message, opId } = value;
+  if (typeof code !== "string" || typeof message !== "string") {
+    return null;
+  }
+  if (opId === undefined) {
+    return { type: "error", code, message };
+  }
+  return typeof opId === "string" && opId.length <= MAX_OP_ID_CHARS
+    ? { type: "error", code, message, opId }
     : null;
 }
 
@@ -213,6 +232,26 @@ export function prunePending(pending: readonly Op[], acknowledged: Iterable<stri
 }
 
 /**
+ * Removes an operation the server rejected with `invalid_op` from the pending queue,
+ * so that it is not resent on reconnect.
+ *
+ * Rule: when the error names the op (`opId` present), the op with that id is
+ * removed. When it does not (`opId` absent, from a server that predates the
+ * field), the oldest pending op is removed. The server answers op frames in the
+ * order it receives them, and the client sends the queue in order, so the head
+ * is the op the error refers to, with two exceptions. Accepted ops are never
+ * echoed to their sender, so the head may be an accepted op; dropping it is
+ * harmless, because the server already holds it. The rejected op then remains
+ * queued and is dropped by a later error. An op the server rate-limited was
+ * never applied and is not echoed either, so it may sit at the head and be
+ * dropped; that is the one case where the fallback loses an op that the server
+ * never saw. It cannot happen when the server names the op.
+ */
+export function dropRejected(pending: readonly Op[], opId: string | undefined): Op[] {
+  return opId === undefined ? pending.slice(1) : pending.filter((op) => op.id !== opId);
+}
+
+/**
  * Appends `op` to the pending queue, dropping the oldest entries when the
  * queue would exceed {@link MAX_PENDING_OPS}.
  */
@@ -239,7 +278,8 @@ export function statusKind(status: ConnectionStatus): StatusKind {
  * backoff, a local replica of the document, and the cursors of the other peers.
  *
  * Local edits are applied at once and kept until a welcome frame or an op echo
- * shows that the server has them. After every welcome the replica is rebuilt
+ * shows that the server has them, or until the server rejects them with
+ * `invalid_op` (see {@link dropRejected}). After every welcome the replica is rebuilt
  * from the server snapshot, the unacknowledged local edits are applied on top,
  * and those are sent again. The server ignores operations it has already seen.
  *
@@ -429,6 +469,8 @@ export class Connection implements Editor {
         // Other rejections are not shown; the replica keeps what it has.
         if (frame.code === "room_too_large") {
           this.#refuse();
+        } else if (frame.code === "invalid_op") {
+          this.#pending = dropRejected(this.#pending, frame.opId);
         }
         break;
     }

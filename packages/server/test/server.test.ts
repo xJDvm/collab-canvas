@@ -132,7 +132,9 @@ describe("createServer", () => {
     const forged = makeOp("replica-c");
     a.peer.send({ type: "op", op: forged });
 
-    expect(frameOf(await a.peer.next(), "error").code).toBe("invalid_op");
+    const error = frameOf(await a.peer.next(), "error");
+    expect(error.code).toBe("invalid_op");
+    expect(error.opId).toBe(forged.id);
     await sleep(50);
     expect(b.peer.drain()).toEqual([]);
     expect(store.load("demo").ops).toEqual([]);
@@ -154,10 +156,15 @@ describe("createServer", () => {
   it("counts foreign-replica ops as invalid frames and closes after the limit", async () => {
     const port = await start({ maxInvalidFrames: 2 });
     const { peer } = await joinTracked(port, "demo", "replica-a");
-    peer.send({ type: "op", op: makeOp("replica-b") });
-    peer.send({ type: "op", op: makeOp("replica-b") });
-    expect(frameOf(await peer.next(), "error").code).toBe("invalid_op");
-    expect(frameOf(await peer.next(), "error").code).toBe("invalid_op");
+    // One document gives the two ops distinct stamps, hence distinct ids.
+    const doc = new Doc("replica-b");
+    const first = doc.deleteShape("gone");
+    const second = doc.deleteShape("gone");
+    expect(first.id).not.toBe(second.id);
+    peer.send({ type: "op", op: first });
+    peer.send({ type: "op", op: second });
+    expect(frameOf(await peer.next(), "error")).toMatchObject({ code: "invalid_op", opId: first.id });
+    expect(frameOf(await peer.next(), "error")).toMatchObject({ code: "invalid_op", opId: second.id });
     expect(await within(peer.closeCode, 2000, "close after foreign ops")).toBe(CLOSE_POLICY);
   });
 
