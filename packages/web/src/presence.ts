@@ -7,6 +7,12 @@ export const PRESENCE_INTERVAL_MS = Math.ceil(1000 / 30);
 /** A peer whose cursor has not been updated for this long, in milliseconds, is dropped. */
 export const CURSOR_TTL_MS = 10_000;
 
+/**
+ * Largest number of peers a {@link CursorTable} tracks at once. When a new peer
+ * arrives while the table is full, the peer seen least recently is evicted.
+ */
+export const MAX_PEERS = 64;
+
 /** Largest number of Unicode code points in a display name. */
 export const MAX_NAME_LENGTH = 32;
 
@@ -92,8 +98,14 @@ interface TrackedCursor extends Cursor {
 export class CursorTable {
   readonly #cursors = new Map<string, TrackedCursor>();
 
-  /** Stores the latest state of a peer's cursor, seen at `now`. */
+  /**
+   * Stores the latest state of a peer's cursor, seen at `now`. A new peer that
+   * would exceed {@link MAX_PEERS} first evicts the peer with the oldest `lastSeen`.
+   */
   update(cursor: Cursor, now: number): void {
+    if (!this.#cursors.has(cursor.replica) && this.#cursors.size >= MAX_PEERS) {
+      this.#evictLeastRecent();
+    }
     this.#cursors.set(cursor.replica, {
       replica: cursor.replica,
       x: cursor.x,
@@ -141,5 +153,20 @@ export class CursorTable {
   /** Removes every cursor. */
   clear(): void {
     this.#cursors.clear();
+  }
+
+  /** Removes the cursor with the oldest `lastSeen`; on a tie, the one inserted first. */
+  #evictLeastRecent(): void {
+    let oldest: string | null = null;
+    let oldestSeen = Infinity;
+    for (const [replica, cursor] of this.#cursors) {
+      if (cursor.lastSeen < oldestSeen) {
+        oldest = replica;
+        oldestSeen = cursor.lastSeen;
+      }
+    }
+    if (oldest !== null) {
+      this.#cursors.delete(oldest);
+    }
   }
 }

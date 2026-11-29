@@ -14,6 +14,7 @@ import type { Cursor } from "../src/render.js";
 import {
   CURSOR_TTL_MS,
   CursorTable,
+  MAX_PEERS,
   PRESENCE_INTERVAL_MS,
   PresenceThrottle,
   presenceDelay,
@@ -451,5 +452,44 @@ describe("CursorTable", () => {
     table.update(cursor("a"), 0);
     table.clear();
     expect(table.list(0)).toEqual([]);
+  });
+
+  /** Fills a table with `MAX_PEERS` peers p0..p63, seen at times 0..63. */
+  const fullTable = (): CursorTable => {
+    const table = new CursorTable();
+    for (let i = 0; i < MAX_PEERS; i++) {
+      table.update(cursor(`p${i}`), i);
+    }
+    return table;
+  };
+
+  it("caps the table at MAX_PEERS by evicting the first peer when 65 are inserted", () => {
+    const table = fullTable();
+    table.update(cursor("extra"), MAX_PEERS);
+    const live = table.list(MAX_PEERS).map((c) => c.replica);
+    expect(live).toHaveLength(MAX_PEERS);
+    expect(live).not.toContain("p0");
+    expect(live).toContain("extra");
+    expect(live).toContain("p63");
+  });
+
+  it("evicts the least recently seen peer, not the least recently inserted one", () => {
+    const table = fullTable();
+    table.update(cursor("p0"), MAX_PEERS);
+    table.update(cursor("extra"), MAX_PEERS + 1);
+    const live = table.list(MAX_PEERS + 1).map((c) => c.replica);
+    expect(live).toHaveLength(MAX_PEERS);
+    expect(live).toContain("p0");
+    expect(live).not.toContain("p1");
+  });
+
+  it("updating an existing peer when full does not evict anyone", () => {
+    const table = fullTable();
+    table.update(cursor("p0", 9), MAX_PEERS);
+    table.update(cursor("p63", 9), MAX_PEERS + 1);
+    const live = table.list(MAX_PEERS + 1);
+    expect(live).toHaveLength(MAX_PEERS);
+    expect(live.find((c) => c.replica === "p0")?.x).toBe(9);
+    expect(live.find((c) => c.replica === "p63")?.x).toBe(9);
   });
 });
