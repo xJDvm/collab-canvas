@@ -11,6 +11,7 @@ import { Connection, roomFromHash, statusKind, type ConnectionView } from "./net
 import type { Cursor } from "./render.js";
 import { draw, fitCanvas } from "./render.js";
 import { PALETTE, Tools, type Colour, type ToolId } from "./tools.js";
+import { toSvg } from "./svg.js";
 
 declare global {
   interface Window {
@@ -27,6 +28,30 @@ const TOOL_BUTTONS: readonly { readonly id: ToolId; readonly label: string }[] =
 ];
 
 const PRIMARY_BUTTON = 0;
+
+/** File name of an exported board. */
+const EXPORT_FILE_NAME = "whiteboard.svg";
+
+/**
+ * How long the object URL of an export stays alive. Revoking it in the same
+ * task as the click can cancel the download in some browsers.
+ */
+const EXPORT_URL_LIFETIME_MS = 1000;
+
+/** Offers the board as an SVG file download, then releases the object URL. */
+function downloadSvg(shapes: readonly Shape[]): void {
+  const blob = new Blob([toSvg(shapes)], { type: "image/svg+xml" });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = EXPORT_FILE_NAME;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => {
+    URL.revokeObjectURL(url);
+  }, EXPORT_URL_LIFETIME_MS);
+}
 
 /** The view shown before the first connection event. */
 const INITIAL_VIEW: ConnectionView = { status: "connecting", shapes: [], cursors: [] };
@@ -229,6 +254,16 @@ export function App() {
             onClick={deleteSelected}
           >
             Delete
+          </button>
+          <button
+            type="button"
+            className="tool-button"
+            data-testid="export-svg"
+            onClick={() => {
+              downloadSvg(shapes);
+            }}
+          >
+            Export SVG
           </button>
         </div>
         <div className="palette" role="group" aria-label="Colour">
