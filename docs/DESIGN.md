@@ -63,7 +63,7 @@ flowchart LR
   `validateOp` limits: ids ≤ 64 chars, coordinates finite and |v| ≤ 1e6, stroke ≤ 2000 points, colors match `^#[0-9a-f]{6}$`.
 
 ### Wire protocol (`packages/server/src/protocol.ts`)
-JSON text frames, max 64 KiB. Client → server: `hello {room, replica}`, `op {op}`, `presence {x, y, name, color}`. Server → client: `welcome {snapshot, ops}` (snapshot + ops since snapshot), `op {op}`, `presence {replica, ...}`, `leave {replica}`, `error {code, message}`. Every inbound frame is parsed with a hand-written validator; invalid → `error` and, after 5 invalid frames, close with 1008.
+JSON text frames, max 64 KiB. Client → server: `hello {room, replica}`, `op {op}`, `presence {x, y, name, color}`. Server → client: `welcome {snapshot, ops}` (the full snapshot; `ops` is always an empty array, because the snapshot already contains everything), `op {op}`, `presence {replica, ...}`, `leave {replica}`, `error {code, message}`. Every inbound frame is parsed with a hand-written validator; invalid → `error` and, after 5 invalid frames, close with 1008.
 
 ### Server
 - `ws` on `127.0.0.1:8787` by default (`HOST`/`PORT` env). `maxPayload` 64 KiB, max 200 connections total, 20 per remote address and 50 per room, max 1000 rooms, welcome frame max 1 MiB (`MAX_SERVER_FRAME_CHARS`), room name `^[a-z0-9-]{1,32}$`.
