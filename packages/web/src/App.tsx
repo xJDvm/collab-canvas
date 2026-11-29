@@ -1,11 +1,13 @@
 import {
   useEffect,
+  useMemo,
   useReducer,
   useRef,
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
 import type { Point, Shape } from "@collab-canvas/crdt";
+import { History } from "./history.js";
 import { colourFor, sessionName } from "./identity.js";
 import { Connection, roomFromHash, statusKind, type ConnectionView } from "./net.js";
 import type { Cursor } from "./render.js";
@@ -54,7 +56,20 @@ function downloadSvg(shapes: readonly Shape[]): void {
 }
 
 /** The view shown before the first connection event. */
-const INITIAL_VIEW: ConnectionView = { status: "connecting", shapes: [], cursors: [] };
+const INITIAL_VIEW: ConnectionView = {
+  status: "connecting",
+  shapes: [],
+  cursors: [],
+  history: null,
+};
+
+/** A past position of the session, as chosen with the history slider. */
+interface Scrub {
+  /** The history the position belongs to; a reconnect starts a new one. */
+  readonly history: History;
+  /** Number of recorded operations applied to the board. */
+  readonly position: number;
+}
 
 /** The display name and colour of this tab. The name is kept for the session. */
 function localIdentity(): { readonly name: string; readonly colour: string } {
@@ -117,9 +132,18 @@ export function App() {
   const [room] = useState(() => roomFromHash(window.location.hash));
   const [identity] = useState(localIdentity);
   const [view, setView] = useState<ConnectionView>(INITIAL_VIEW);
-  const { shapes } = view;
+  const { shapes, history } = view;
   const [tool, setTool] = useState<ToolId>("rect");
   const [colour, setColour] = useState<Colour>(PALETTE[0]);
+  const [scrub, setScrub] = useState<Scrub | null>(null);
+  // The slider shows a past position only while it belongs to the current history.
+  const viewing = scrub !== null && scrub.history === history ? scrub : null;
+  const readOnly = viewing !== null;
+  // Null while live. A past position never changes, so it is rebuilt only when the slider moves.
+  const frozenShapes = useMemo(
+    () => (viewing === null ? null : viewing.history.stateAt(viewing.position)),
+    [viewing],
+  );
   const [, refresh] = useReducer((revision: number) => revision + 1, 0);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const toolsRef = useRef<Tools | null>(null);
@@ -153,7 +177,7 @@ export function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Delete") {
+      if (event.key === "Delete" && !readOnly) {
         toolsRef.current?.deleteSelection(shapes);
         refresh();
       }
@@ -162,7 +186,7 @@ export function App() {
     return () => {
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [shapes]);
+  }, [shapes, readOnly]);
 
   useEffect(() => {
     if (!import.meta.env.DEV) {
@@ -187,7 +211,11 @@ export function App() {
     }
     const { width, height } = canvas.getBoundingClientRect();
     fitCanvas(ctx, width, height, window.devicePixelRatio);
-    draw(ctx, tools.displayShapes(shapes), tools.selection, view.cursors);
+    if (frozenShapes === null) {
+      draw(ctx, tools.displayShapes(shapes), tools.selection, view.cursors);
+    } else {
+      draw(ctx, frozenShapes, null, view.cursors);
+    }
   });
 
   const chooseTool = (next: ToolId): void => {
@@ -198,17 +226,33 @@ export function App() {
 
   const chooseColour = (next: Colour): void => {
     setColour(next);
-    toolsRef.current?.setColour(next, shapes);
+    if (!readOnly) {
+      toolsRef.current?.setColour(next, shapes);
+    }
     refresh();
   };
 
   const deleteSelected = (): void => {
-    toolsRef.current?.deleteSelection(shapes);
+    if (!readOnly) {
+      toolsRef.current?.deleteSelection(shapes);
+    }
     refresh();
   };
 
+  /**
+   * Shows the board after `position` operations. Any gesture in progress is
+   * dropped, so nothing is committed while the past is on screen.
+   */
+  const scrubTo = (position: number): void => {
+    if (history === null) {
+      return;
+    }
+    toolsRef.current?.setTool(tool);
+    setScrub({ history, position });
+  };
+
   const handlePointerDown = (event: ReactPointerEvent<HTMLCanvasElement>): void => {
-    if (event.button !== PRIMARY_BUTTON) {
+    if (event.button !== PRIMARY_BUTTON || readOnly) {
       return;
     }
     const canvas = event.currentTarget;
@@ -225,7 +269,9 @@ export function App() {
   };
 
   const handlePointerUp = (event: ReactPointerEvent<HTMLCanvasElement>): void => {
-    toolsRef.current?.pointerUp(pointOn(event.currentTarget, event), shapes);
+    if (!readOnly) {
+      toolsRef.current?.pointerUp(pointOn(event.currentTarget, event), shapes);
+    }
     refresh();
   };
 
@@ -251,6 +297,7 @@ export function App() {
             type="button"
             className="tool-button"
             data-testid="tool-delete"
+            disabled={readOnly}
             onClick={deleteSelected}
           >
             Delete
@@ -260,7 +307,7 @@ export function App() {
             className="tool-button"
             data-testid="export-svg"
             onClick={() => {
-              downloadSvg(shapes);
+              downloadSvg(frozenShapes ?? shapes);
             }}
           >
             Export SVG
@@ -275,6 +322,7 @@ export function App() {
               data-testid={`color-${hex.slice(1)}`}
               aria-label={`Colour ${hex}`}
               aria-pressed={colour === hex}
+              disabled={readOnly}
               style={{ backgroundColor: hex }}
               onClick={() => {
                 chooseColour(hex);
@@ -292,9 +340,38 @@ export function App() {
         {view.status}
       </span>
       <PresenceList name={identity.name} colour={identity.colour} cursors={view.cursors} />
+      <div className="history-bar" role="group" aria-label="Session history">
+        <input
+          type="range"
+          className="history-slider"
+          data-testid="history-slider"
+          aria-label="Board at a point in the session"
+          min={0}
+          max={history?.length ?? 0}
+          value={viewing?.position ?? history?.length ?? 0}
+          disabled={history === null}
+          onChange={(event) => {
+            scrubTo(Number(event.target.value));
+          }}
+        />
+        <output className="history-position" data-testid="history-position">
+          {viewing === null ? "Live" : `${viewing.position} of ${viewing.history.length}`}
+        </output>
+        <button
+          type="button"
+          className="tool-button"
+          data-testid="history-live"
+          disabled={!readOnly}
+          onClick={() => {
+            setScrub(null);
+          }}
+        >
+          Live
+        </button>
+      </div>
       <canvas
         ref={canvasRef}
-        className="canvas"
+        className={readOnly ? "canvas canvas-read-only" : "canvas"}
         data-testid="canvas"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}

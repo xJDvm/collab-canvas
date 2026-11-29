@@ -12,6 +12,7 @@ import {
   type UpdateOp,
   MAX_SERVER_FRAME_CHARS,
 } from "@collab-canvas/crdt";
+import { History } from "./history.js";
 import { isDisplayName } from "./identity.js";
 import { CursorTable, PresenceThrottle } from "./presence.js";
 import type { Cursor } from "./render.js";
@@ -69,11 +70,16 @@ export type ConnectionStatus =
 /** The kinds of {@link ConnectionStatus}, without the retry delay. */
 export type StatusKind = "connecting" | "online" | "offline" | "failed";
 
-/** Everything the UI needs to paint one frame of the session. */
+/**
+ * Everything the UI needs to paint one frame of the session. `history` is
+ * `null` until the first welcome; after a reconnect it is a new history that
+ * starts from the new welcome snapshot.
+ */
 export interface ConnectionView {
   readonly status: ConnectionStatus;
   readonly shapes: readonly Shape[];
   readonly cursors: readonly Cursor[];
+  readonly history: History | null;
 }
 
 /** Settings for {@link Connection}. */
@@ -293,6 +299,7 @@ export class Connection implements Editor {
   readonly #cursors = new CursorTable();
   readonly #throttle: PresenceThrottle;
   #doc: Doc;
+  #history: History | null = null;
   #pending: Op[] = [];
   #socket: WebSocket | null = null;
   #joined = false;
@@ -365,6 +372,7 @@ export class Connection implements Editor {
 
   #submit<T extends Op>(op: T): T {
     this.#pending = appendPending(this.#pending, op);
+    this.#history?.record(op);
     this.#sendOp(op);
     this.#notify();
     return op;
@@ -483,6 +491,7 @@ export class Connection implements Editor {
     }
     this.#pending = prunePending(this.#pending, [op.id]);
     if (this.#doc.apply(op)) {
+      this.#history?.record(op);
       this.#notify();
     }
   }
@@ -502,9 +511,12 @@ export class Connection implements Editor {
   }
 
   #welcome(frame: Extract<ServerFrame, { type: "welcome" }>): void {
+    const { replica } = this.#options;
     let doc: Doc;
+    let history: History;
     try {
-      doc = Doc.fromSnapshot(this.#options.replica, frame.snapshot);
+      doc = Doc.fromSnapshot(replica, frame.snapshot);
+      history = new History(replica, frame.snapshot);
     } catch {
       this.#abandon();
       return;
@@ -514,17 +526,19 @@ export class Connection implements Editor {
       const op = validateOp(raw);
       if (op !== null) {
         welcomed.push(op);
-        doc.apply(op);
       }
     }
     this.#pending = prunePending(this.#pending, [
       ...frame.snapshot.seen,
       ...welcomed.map((op) => op.id),
     ]);
-    for (const op of this.#pending) {
-      doc.apply(op);
+    for (const op of [...welcomed, ...this.#pending]) {
+      if (doc.apply(op)) {
+        history.record(op);
+      }
     }
     this.#doc = doc;
+    this.#history = history;
     this.#joined = true;
     this.#attempt = 0;
     for (const op of this.#pending) {
@@ -544,6 +558,7 @@ export class Connection implements Editor {
       status: this.#status,
       shapes: this.#doc.visibleShapes(),
       cursors: this.#cursors.list(now),
+      history: this.#history,
     });
   }
 }

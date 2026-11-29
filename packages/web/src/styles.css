@@ -94,6 +94,37 @@ body,
   background: var(--toolbar-active);
 }
 
+.canvas-read-only {
+  cursor: default;
+}
+
+.history-bar {
+  position: absolute;
+  z-index: 1;
+  bottom: var(--space-3);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  background: var(--toolbar-bg);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px rgb(15 23 42 / 0.25);
+  font-size: 13px;
+}
+
+.history-slider {
+  width: 240px;
+  accent-color: var(--focus-ring);
+}
+
+.history-position {
+  min-width: 96px;
+  font-variant-numeric: tabular-nums;
+  color: var(--toolbar-muted);
+}
+
 .swatch {
   width: 20px;
   height: 20px;

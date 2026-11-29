@@ -375,3 +375,70 @@ describe("presence", () => {
     connection.close();
   });
 });
+
+describe("history", () => {
+  it("has no history until the first welcome", () => {
+    const { connection, views } = setup();
+    connection.start();
+    expect(views.at(-1)?.history).toBeNull();
+    connection.close();
+  });
+
+  it("starts at the welcome snapshot and records remote and local ops", () => {
+    const { connection, views } = setup();
+    connection.start();
+    const socket = joinWith(EMPTY_SNAPSHOT);
+    const peer = new Doc("beta").createShape(RECT);
+    socket.receive({ type: "op", op: peer });
+    const local = connection.createShape({ ...RECT, x: 40 });
+    const history = views.at(-1)?.history;
+    expect(history?.length).toBe(2);
+    expect(history?.stateAt(0)).toEqual([]);
+    expect(history?.stateAt(1).map((shape) => shape.id)).toEqual([peer.id]);
+    expect(history?.stateAt(2).map((shape) => shape.id)).toEqual([peer.id, local.id].sort());
+    connection.close();
+  });
+
+  it("does not record an op that the board already has", () => {
+    const { connection, views } = setup();
+    connection.start();
+    const socket = joinWith(EMPTY_SNAPSHOT);
+    const peer = new Doc("beta").createShape(RECT);
+    socket.receive({ type: "op", op: peer });
+    socket.receive({ type: "op", op: peer });
+    expect(views.at(-1)?.history?.length).toBe(1);
+    connection.close();
+  });
+
+  it("starts a new history from the snapshot of each welcome", () => {
+    const { connection, views } = setup();
+    connection.start();
+    joinWith(EMPTY_SNAPSHOT);
+    connection.createShape(RECT);
+    const before = views.at(-1)?.history;
+    latest().drop();
+    vi.advanceTimersByTime(BASE_DELAY_MS);
+    const remote = new Doc("beta");
+    remote.createShape({ ...RECT, x: 40 });
+    joinWith(remote.snapshot());
+    const after = views.at(-1)?.history;
+    expect(after).not.toBe(before);
+    // The unacknowledged local shape is resent, so it is the one recorded op.
+    expect(after?.length).toBe(1);
+    expect(after?.stateAt(0).map((shape) => shape.id)).toEqual(
+      remote.visibleShapes().map((shape) => shape.id),
+    );
+    connection.close();
+  });
+
+  it("records the pending ops it resends after a welcome", () => {
+    const { connection, views } = setup();
+    connection.start();
+    connection.createShape(RECT);
+    latest().drop();
+    vi.advanceTimersByTime(BASE_DELAY_MS);
+    joinWith(EMPTY_SNAPSHOT);
+    expect(views.at(-1)?.history?.length).toBe(1);
+    connection.close();
+  });
+});
