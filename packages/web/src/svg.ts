@@ -1,4 +1,5 @@
 import type { Point, Shape } from "@collab-canvas/crdt";
+import { strokePoints } from "./geometry.js";
 
 /** Colours must match the format `validateOp` accepts: lowercase `#rrggbb`. */
 const COLOUR_PATTERN = /^#[0-9a-f]{6}$/;
@@ -43,7 +44,8 @@ function isDrawable(shape: Shape): boolean {
     return false;
   }
   if (shape.kind === "stroke") {
-    return shape.points.length > 0 && shape.points.every(isFinitePoint);
+    const points = strokePoints(shape);
+    return points.length > 0 && points.every(isFinitePoint);
   }
   return [shape.x, shape.y, shape.w, shape.h].every(Number.isFinite);
 }
@@ -88,7 +90,7 @@ function elementOf(shape: Shape): string {
   const id = escapeXml(shape.id);
   if (shape.kind === "stroke") {
     // Strokes are painted in their `fill` colour, as on the canvas.
-    const d = shape.points.map((p, i) => `${i === 0 ? "M" : "L"}${num(p.x)} ${num(p.y)}`).join(" ");
+    const d = strokePoints(shape).map((p, i) => `${i === 0 ? "M" : "L"}${num(p.x)} ${num(p.y)}`).join(" ");
     return `<path data-id="${id}" d="${d}" fill="none" stroke="${paint(shape.fill)}" stroke-width="${OUTLINE_WIDTH}" stroke-linecap="round" stroke-linejoin="round"/>`;
   }
   const box = boxOf(shape);
@@ -104,7 +106,7 @@ function elementOf(shape: Shape): string {
 /** Every point a shape occupies, as the corners of its box or the vertices of its stroke. */
 function extremesOf(shape: Shape): readonly Point[] {
   if (shape.kind === "stroke") {
-    return shape.points;
+    return strokePoints(shape);
   }
   const box = boxOf(shape);
   return [

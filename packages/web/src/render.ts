@@ -1,5 +1,5 @@
 import type { Shape } from "@collab-canvas/crdt";
-import { boundsOf } from "./geometry.js";
+import { boundsOf, strokePoints } from "./geometry.js";
 
 /** A peer's pointer, in canvas coordinates. */
 export interface Cursor {
@@ -92,7 +92,7 @@ function drawShape(ctx: CanvasRenderingContext2D, shape: Shape): void {
       ctx.stroke();
       break;
     case "stroke": {
-      const [first, ...rest] = shape.points;
+      const [first, ...rest] = strokePoints(shape);
       if (first === undefined) {
         break;
       }

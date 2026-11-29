@@ -527,3 +527,78 @@ describe("properties", () => {
     );
   });
 });
+
+describe("stroke offsets", () => {
+  const stroke: ShapeInit = {
+    kind: "stroke",
+    points: [
+      { x: 1, y: 2 },
+      { x: 3, y: 4 },
+    ],
+    fill: "#000000",
+    stroke: "#000000",
+    z: 0,
+  };
+
+  it("leaves the offset out of a stroke until a move sets it", () => {
+    const doc = new Doc("alpha");
+    doc.createShape(stroke);
+    const [shape] = doc.visibleShapes();
+    expect(shape).not.toHaveProperty("dx");
+    expect(shape).not.toHaveProperty("dy");
+  });
+
+  it("moves a stroke by setting its offset, leaving its points unchanged", () => {
+    const doc = new Doc("alpha");
+    const { id } = doc.createShape(stroke);
+    doc.updateShape(id, { dx: 5, dy: -2 });
+    expect(doc.visibleShapes()).toEqual([{ id, ...stroke, dx: 5, dy: -2 }]);
+  });
+
+  it("sets one axis without changing the other", () => {
+    const doc = new Doc("alpha");
+    const { id } = doc.createShape(stroke);
+    doc.updateShape(id, { dx: 5 });
+    doc.updateShape(id, { dy: 7 });
+    doc.updateShape(id, { dx: 6 });
+    expect(doc.visibleShapes()[0]).toMatchObject({ dx: 6, dy: 7 });
+  });
+
+  it("does not add an offset to a rectangle", () => {
+    const doc = new Doc("alpha");
+    const { id } = doc.createShape({ kind: "rect", x: 0, y: 0, w: 1, h: 1, fill: "#000000", stroke: "#000000", z: 0 });
+    doc.updateShape(id, { dx: 9, dy: 9 });
+    expect(doc.visibleShapes()[0]).not.toHaveProperty("dx");
+  });
+
+  it("resolves concurrent offsets last-writer-wins, whatever the delivery order", () => {
+    const origin = new Doc("origin");
+    const created = origin.createShape(stroke);
+    const left = new Doc("left");
+    const right = new Doc("right");
+    left.apply(created);
+    right.apply(created);
+    const fromLeft = left.updateShape(created.id, { dx: 1, dy: 1 });
+    const fromRight = right.updateShape(created.id, { dx: 9 });
+
+    const forward = replay("x", [created, fromLeft, fromRight]);
+    const backward = replay("y", [created, fromRight, fromLeft]);
+    expect(forward.snapshot()).toEqual(backward.snapshot());
+    expect(forward.visibleShapes()[0]).toMatchObject({ dx: 9, dy: 1 });
+  });
+
+  it("reads a snapshot written before offsets existed as zero offsets", () => {
+    const doc = new Doc("alpha");
+    doc.createShape(stroke);
+    const legacy = JSON.parse(
+      JSON.stringify(doc.snapshot(), (key: string, value: unknown) =>
+        key === "dx" || key === "dy" ? undefined : value,
+      ),
+    ) as DocSnapshot;
+    const restored = Doc.fromSnapshot("beta", legacy);
+    expect(restored.visibleShapes()).toEqual(doc.visibleShapes());
+    expect(restored.snapshot().shapes[0]?.dx).toBeNull();
+    restored.updateShape("alpha:1", { dx: 4 });
+    expect(restored.visibleShapes()[0]).toMatchObject({ dx: 4 });
+  });
+});

@@ -2,10 +2,19 @@ import type { Shape } from "@collab-canvas/crdt";
 import { describe, expect, it } from "vitest";
 import { draw, type Cursor } from "../src/render.js";
 
-/** A canvas context that records the names of the methods called on it. */
-function recordingContext(): { ctx: CanvasRenderingContext2D; calls: string[]; texts: string[] } {
+/**
+ * A canvas context that records the names of the methods called on it, the
+ * text drawn, and the coordinates passed to `moveTo` and `lineTo`.
+ */
+function recordingContext(): {
+  ctx: CanvasRenderingContext2D;
+  calls: string[];
+  texts: string[];
+  vertices: number[][];
+} {
   const calls: string[] = [];
   const texts: string[] = [];
+  const vertices: number[][] = [];
   const target = {
     canvas: { width: 800, height: 600 },
     fillText: (text: string) => {
@@ -20,6 +29,9 @@ function recordingContext(): { ctx: CanvasRenderingContext2D; calls: string[]; t
       }
       return (...args: unknown[]) => {
         calls.push(prop);
+        if (prop === "moveTo" || prop === "lineTo") {
+          vertices.push(args as number[]);
+        }
         return args;
       };
     },
@@ -28,7 +40,7 @@ function recordingContext(): { ctx: CanvasRenderingContext2D; calls: string[]; t
       return true;
     },
   });
-  return { ctx: ctx as unknown as CanvasRenderingContext2D, calls, texts };
+  return { ctx: ctx as unknown as CanvasRenderingContext2D, calls, texts, vertices };
 }
 
 const rect: Shape = {
@@ -65,6 +77,15 @@ describe("draw", () => {
     expect(calls).toContain("ellipse");
     expect(calls.filter((name) => name === "stroke").length).toBeGreaterThanOrEqual(2);
     expect(calls).toContain("lineTo");
+  });
+
+  it("draws a stroke's points translated by its offset", () => {
+    const { ctx, vertices } = recordingContext();
+    draw(ctx, [{ ...stroke, dx: 10, dy: -20 }], null, []);
+    expect(vertices).toEqual([
+      [10, -20],
+      [15, -15],
+    ]);
   });
 
   it("skips a stroke that has no points without throwing", () => {

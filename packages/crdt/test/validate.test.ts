@@ -322,3 +322,34 @@ describe("validateOp properties", () => {
     expect(Object.prototype).not.toHaveProperty("polluted");
   });
 });
+
+describe("validateOp stroke offsets", () => {
+  /** A wire-form update to a stroke whose `fields` are replaced by `fields`. */
+  function updateWith(fields: Record<string, unknown>): Record<string, unknown> {
+    const raw = wire(new Doc("alpha").updateShape("alpha:1", { dx: 0 }));
+    raw.fields = fields;
+    return raw;
+  }
+
+  it("round-trips a move produced by Doc", () => {
+    const op = new Doc("alpha").updateShape("alpha:1", { dx: 3, dy: -4 });
+    expect(validateOp(wire(op))).toEqual(op);
+  });
+
+  it("accepts offsets at the coordinate limits and normalises negative zero", () => {
+    expect(validateOp(updateWith({ dx: 1e6, dy: -1e6 }))).toMatchObject({ fields: { dx: 1e6, dy: -1e6 } });
+    expect(validateOp(updateWith({ dx: -0, dy: 0 }))).toMatchObject({ fields: { dx: 0, dy: 0 } });
+  });
+
+  it.each([
+    ["NaN dx", { dx: Number.NaN }],
+    ["Infinity dy", { dy: Number.POSITIVE_INFINITY }],
+    ["-Infinity dx", { dx: Number.NEGATIVE_INFINITY }],
+    ["dx above 1e6", { dx: 1e6 + 1 }],
+    ["dy below -1e6", { dy: -1e6 - 1 }],
+    ["string dx", { dx: "1" }],
+    ["null dy", { dy: null }],
+  ])("rejects an update with %s", (_name, fields) => {
+    expect(validateOp(updateWith(fields))).toBeNull();
+  });
+});

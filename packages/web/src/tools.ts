@@ -86,6 +86,41 @@ function appendPoint(points: Point[], p: Point): void {
   }
 }
 
+/** The move gesture in progress: the shape it drags and where that shape started. */
+type MoveGesture = Extract<Gesture, { readonly kind: "move" }>;
+
+/**
+ * The point a shape is anchored at, which a drag moves: a box's corner, or a
+ * stroke's offset.
+ */
+function anchorOf(shape: Shape): Point {
+  if (shape.kind === "stroke") {
+    return { x: shape.dx ?? 0, y: shape.dy ?? 0 };
+  }
+  return { x: shape.x, y: shape.y };
+}
+
+/** Where the dragged shape's anchor is headed: its start plus the pointer's travel. */
+function destinationOf(gesture: MoveGesture): Point {
+  return {
+    x: gesture.anchor.x + gesture.current.x - gesture.start.x,
+    y: gesture.anchor.y + gesture.current.y - gesture.start.y,
+  };
+}
+
+/** The update fields that put `shape`'s anchor at `to`. */
+function placementOf(shape: Shape, to: Point): Partial<MutableFields> {
+  return shape.kind === "stroke" ? { dx: to.x, dy: to.y } : { x: to.x, y: to.y };
+}
+
+/** `shape` with its anchor moved to `to`. */
+function movedTo(shape: Shape, to: Point): Shape {
+  if (shape.kind === "stroke") {
+    return { ...shape, dx: to.x, dy: to.y };
+  }
+  return { ...shape, x: to.x, y: to.y };
+}
+
 /** A z value above every shape in `shapes`. */
 function zAbove(shapes: readonly Shape[]): number {
   let top = 0;
@@ -215,17 +250,13 @@ export class Tools {
           }),
         ];
       case "move": {
+        const shape = shapes.find((s) => s.id === gesture.id);
         const dx = gesture.current.x - gesture.start.x;
         const dy = gesture.current.y - gesture.start.y;
-        if ((dx === 0 && dy === 0) || !shapes.some((s) => s.id === gesture.id)) {
+        if (shape === undefined || (dx === 0 && dy === 0)) {
           return [];
         }
-        return [
-          this.#editor.updateShape(gesture.id, {
-            x: gesture.anchor.x + dx,
-            y: gesture.anchor.y + dy,
-          }),
-        ];
+        return [this.#editor.updateShape(gesture.id, placementOf(shape, destinationOf(gesture)))];
       }
     }
   }
@@ -247,12 +278,10 @@ export class Tools {
   displayShapes(shapes: readonly Shape[]): Shape[] {
     const gesture = this.#gesture;
     const display = shapes.map((shape): Shape => {
-      if (gesture.kind !== "move" || shape.id !== gesture.id || shape.kind === "stroke") {
+      if (gesture.kind !== "move" || shape.id !== gesture.id) {
         return shape;
       }
-      const dx = gesture.current.x - gesture.start.x;
-      const dy = gesture.current.y - gesture.start.y;
-      return { ...shape, x: gesture.anchor.x + dx, y: gesture.anchor.y + dy };
+      return movedTo(shape, destinationOf(gesture));
     });
     if (gesture.kind === "box") {
       display.push({
@@ -276,7 +305,7 @@ export class Tools {
     return display;
   }
 
-  /** Selects the topmost shape under `p`, or clears the selection. Only boxes start a move. */
+  /** Selects the topmost shape under `p`, or clears the selection. Pressing a shape starts a move of it. */
   #beginSelect(p: Point, shapes: readonly Shape[]): void {
     const hit = shapes.findLast((shape) => hitTest(shape, p));
     if (hit === undefined) {
@@ -284,14 +313,10 @@ export class Tools {
       return;
     }
     this.#selection = hit.id;
-    if (hit.kind === "stroke") {
-      // A stroke's points are fixed once created, so it cannot be moved.
-      return;
-    }
     this.#gesture = {
       kind: "move",
       id: hit.id,
-      anchor: { x: hit.x, y: hit.y },
+      anchor: anchorOf(hit),
       start: p,
       current: p,
     };

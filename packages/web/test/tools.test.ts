@@ -218,16 +218,48 @@ describe("select tool", () => {
     expect(tools.selection).toBe(top);
   });
 
-  it("selects strokes but does not move them, since their points are fixed", () => {
+  it("moves a dragged stroke by writing its offset, leaving its points unchanged", () => {
     const { doc, tools } = setup();
     tools.setTool("pen");
     drag(tools, doc, { x: 0, y: 0 }, { x: 100, y: 0 });
     const stroke = onlyShape(doc);
 
     tools.setTool("select");
-    expect(drag(tools, doc, { x: 50, y: 2 }, { x: 50, y: 60 })).toEqual([]);
+    tools.pointerDown({ x: 50, y: 2 }, doc.visibleShapes());
+    tools.pointerMove({ x: 50, y: 60 });
+    expect(tools.displayShapes(doc.visibleShapes())).toMatchObject([{ dx: 0, dy: 58 }]);
+    expect(doc.visibleShapes()).toEqual([stroke]);
+
+    const ops = tools.pointerUp({ x: 50, y: 60 }, doc.visibleShapes());
+    expect(ops.map((op) => op.type)).toEqual(["update"]);
+    expect(onlyShape(doc)).toEqual({ ...stroke, dx: 0, dy: 58 });
     expect(tools.selection).toBe(stroke.id);
-    expect(tools.displayShapes(doc.visibleShapes())).toEqual(doc.visibleShapes());
+  });
+
+  it("hits a moved stroke where it is drawn, not where its points were", () => {
+    const { doc, tools } = setup();
+    tools.setTool("pen");
+    drag(tools, doc, { x: 0, y: 0 }, { x: 100, y: 0 });
+
+    tools.setTool("select");
+    drag(tools, doc, { x: 50, y: 0 }, { x: 50, y: 100 });
+    const [stroke] = doc.visibleShapes();
+    expect(stroke).toBeDefined();
+    if (stroke === undefined) {
+      return;
+    }
+    expect(hitTest(stroke, { x: 50, y: 100 })).toBe(true);
+    expect(hitTest(stroke, { x: 50, y: 0 })).toBe(false);
+  });
+
+  it("produces no update when a dragged stroke returns to where it started", () => {
+    const { doc, tools } = setup();
+    tools.setTool("pen");
+    drag(tools, doc, { x: 0, y: 0 }, { x: 100, y: 0 });
+
+    tools.setTool("select");
+    expect(drag(tools, doc, { x: 50, y: 2 }, { x: 50, y: 2 })).toEqual([]);
+    expect(onlyShape(doc)).not.toHaveProperty("dx");
   });
 
   it("hits an ellipse inside its outline, not anywhere in its bounding box", () => {

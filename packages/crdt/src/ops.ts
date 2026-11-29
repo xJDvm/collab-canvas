@@ -35,7 +35,10 @@ export interface StrokeGeometry {
 /** Everything needed to create a shape. */
 export type ShapeInit = ShapeStyle & (BoxGeometry | StrokeGeometry);
 
-/** The fields an update may change. Each one is an independent LWW register. */
+/**
+ * The fields an update may change. Each one is an independent LWW register.
+ * `dx` and `dy` translate a stroke's points; rectangles and ellipses ignore them.
+ */
 export interface MutableFields {
   readonly x: number;
   readonly y: number;
@@ -44,6 +47,8 @@ export interface MutableFields {
   readonly fill: string;
   readonly stroke: string;
   readonly z: number;
+  readonly dx: number;
+  readonly dy: number;
 }
 
 interface OpBase {
@@ -76,8 +81,11 @@ export interface DeleteOp extends OpBase {
 /** A document operation. Every operation is JSON-serialisable. */
 export type Op = CreateOp | UpdateOp | DeleteOp;
 
-/** A shape as seen by a reader of the document. */
-export type Shape = ShapeInit & { readonly id: string };
+/**
+ * A shape as seen by a reader of the document. The offset `dx` and `dy` moves
+ * every point of a stroke; it is absent until a move sets it, which means 0.
+ */
+export type Shape = ShapeInit & { readonly id: string; readonly dx?: number; readonly dy?: number };
 
 /** A last-writer-wins register: a value together with the stamp that wrote it. */
 export interface Register<T> {
@@ -89,6 +97,8 @@ export interface Register<T> {
  * The full state of one shape. A `null` register has never been written.
  * A record whose `kind` is `null` was created by an update or delete that
  * arrived before its create; it is not visible until the create arrives.
+ * `dx` and `dy` are optional so that snapshots written before strokes could
+ * move still load; an absent register reads as `null`.
  */
 export interface ShapeRecord {
   readonly id: string;
@@ -101,6 +111,8 @@ export interface ShapeRecord {
   readonly fill: Register<string> | null;
   readonly stroke: Register<string> | null;
   readonly z: Register<number> | null;
+  readonly dx?: Register<number> | null;
+  readonly dy?: Register<number> | null;
   readonly deleted: Register<true> | null;
 }
 

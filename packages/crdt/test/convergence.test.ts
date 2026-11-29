@@ -69,6 +69,7 @@ const fieldsArb: fc.Arbitrary<Partial<MutableFields>> = fc.oneof(
   fc.record({ h: coordArb }),
   fc.record({ fill: colorArb }),
   fc.record({ stroke: colorArb, z: zArb }),
+  fc.record({ dx: coordArb, dy: coordArb }),
 );
 
 const actionArb: fc.Arbitrary<Action> = fc.record({

@@ -47,6 +47,8 @@ function copyRecord(r: ShapeRecord): ShapeRecord {
     fill: copyRegister(r.fill),
     stroke: copyRegister(r.stroke),
     z: copyRegister(r.z),
+    dx: copyRegister(r.dx ?? null),
+    dy: copyRegister(r.dy ?? null),
     deleted: copyRegister(r.deleted),
   };
 }
@@ -63,6 +65,8 @@ function emptyRecord(id: string): ShapeRecord {
     fill: null,
     stroke: null,
     z: null,
+    dx: null,
+    dy: null,
     deleted: null,
   };
 }
@@ -116,11 +120,21 @@ function applyUpdate(rec: ShapeRecord, op: UpdateOp): ShapeRecord {
     fill: writeIfDefined(rec.fill, fields.fill, stamp),
     stroke: writeIfDefined(rec.stroke, fields.stroke, stamp),
     z: writeIfDefined(rec.z, fields.z, stamp),
+    dx: writeIfDefined(rec.dx ?? null, fields.dx, stamp),
+    dy: writeIfDefined(rec.dy ?? null, fields.dy, stamp),
   };
 }
 
 function applyDelete(rec: ShapeRecord, op: DeleteOp): ShapeRecord {
   return { ...rec, deleted: write<true>(rec.deleted, true, op.stamp) };
+}
+
+/** The offset registers of a record that have been written, as the optional `dx` and `dy` of a shape. */
+function offsetOf(rec: ShapeRecord): { dx?: number; dy?: number } {
+  return {
+    ...(rec.dx ? { dx: rec.dx.value } : {}),
+    ...(rec.dy ? { dy: rec.dy.value } : {}),
+  };
 }
 
 /** Projects a record onto a visible shape, or returns `null` if it is not visible. */
@@ -137,7 +151,7 @@ function toShape(rec: ShapeRecord): Shape | null {
     if (rec.points === null) {
       return null;
     }
-    return { ...style, kind, points: copyPoints(rec.points.value) };
+    return { ...style, kind, points: copyPoints(rec.points.value), ...offsetOf(rec) };
   }
   if (rec.x === null || rec.y === null || rec.w === null || rec.h === null) {
     return null;

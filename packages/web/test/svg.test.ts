@@ -158,6 +158,43 @@ describe("toSvg", () => {
     expect(toSvg(broken)).toBe(toSvg([]));
   });
 
+  it("applies a stroke's offset to its points and to the viewBox", () => {
+    const moved: Shape = {
+      id: "m",
+      kind: "stroke",
+      points: [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+      ],
+      fill: "#111111",
+      stroke: "#111111",
+      z: 0,
+      dx: 100,
+      dy: -5,
+    };
+    expect(toSvg([moved])).toBe(
+      [
+        `${HEADER} viewBox="92 -13 26 16" width="26" height="16">`,
+        `<path data-id="m" d="M100 -5 L110 -5" fill="none" stroke="#111111" ${OUTLINE} stroke-linecap="round" stroke-linejoin="round"/>`,
+        "</svg>",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("omits a stroke whose offset is not finite", () => {
+    const moved: Shape = {
+      id: "m",
+      kind: "stroke",
+      points: [{ x: 0, y: 0 }],
+      fill: "#111111",
+      stroke: "#111111",
+      z: 0,
+      dx: Number.NaN,
+    };
+    expect(toSvg([moved])).toBe(toSvg([]));
+  });
+
   it("omits strokes without points", () => {
     const empty: Shape = { id: "none", kind: "stroke", points: [], fill: "#111111", stroke: "#111111", z: 0 };
     expect(toSvg([empty])).toBe(toSvg([]));

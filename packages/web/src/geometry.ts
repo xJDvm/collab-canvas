@@ -11,6 +11,19 @@ export interface Box {
 /** A rectangle or ellipse, as opposed to a freehand stroke. */
 export type BoxShape = Extract<Shape, { readonly kind: "rect" | "ellipse" }>;
 
+/** A freehand stroke, as opposed to a rectangle or ellipse. */
+export type StrokeShape = Extract<Shape, { readonly kind: "stroke" }>;
+
+/**
+ * Where a stroke's points are drawn: each point translated by the stroke's
+ * offset `dx` and `dy`, which are 0 when absent.
+ */
+export function strokePoints(shape: StrokeShape): Point[] {
+  const dx = shape.dx ?? 0;
+  const dy = shape.dy ?? 0;
+  return shape.points.map((p) => ({ x: p.x + dx, y: p.y + dy }));
+}
+
 /** How far a pointer may be from a stroke's polyline and still hit it, in canvas pixels. */
 export const STROKE_HIT_RADIUS = 6;
 
@@ -32,14 +45,15 @@ export function boundsOf(shape: Shape): Box | null {
   if (shape.kind !== "stroke") {
     return normalisedBox(shape);
   }
-  if (shape.points.length === 0) {
+  const points = strokePoints(shape);
+  if (points.length === 0) {
     return null;
   }
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (const p of shape.points) {
+  for (const p of points) {
     minX = Math.min(minX, p.x);
     minY = Math.min(minY, p.y);
     maxX = Math.max(maxX, p.x);
@@ -78,7 +92,7 @@ function strokeHit(points: readonly Point[], p: Point): boolean {
  */
 export function hitTest(shape: Shape, p: Point): boolean {
   if (shape.kind === "stroke") {
-    return strokeHit(shape.points, p);
+    return strokeHit(strokePoints(shape), p);
   }
   const box = normalisedBox(shape);
   if (shape.kind === "rect") {

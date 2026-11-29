@@ -23,7 +23,7 @@ const SHAPE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}(?::(?:0|[1-9][0-9]{0,15}))?$/;
 
 const COLOUR_PATTERN = /^#[0-9a-f]{6}$/;
 
-const NUMERIC_FIELDS = ["x", "y", "w", "h", "z"] as const;
+const NUMERIC_FIELDS = ["x", "y", "w", "h", "z", "dx", "dy"] as const;
 const COLOUR_FIELDS = ["fill", "stroke"] as const;
 
 type MutableUpdate = { -readonly [K in keyof MutableFields]?: MutableFields[K] };
