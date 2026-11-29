@@ -176,6 +176,20 @@ describe("connection lifecycle", () => {
     vi.advanceTimersByTime(60_000);
     expect(FakeSocket.instances).toHaveLength(1);
   });
+
+  it("shows a room that is too large as a final failure and does not retry", () => {
+    const { connection, views } = setup();
+    connection.start();
+    const socket = latest();
+    socket.open();
+    socket.receive({ type: "error", code: "room_too_large", message: "too large" });
+    expect(statusOf(views)).toBe("room too large");
+    expect(socket.closed).toBe(true);
+    vi.advanceTimersByTime(60_000);
+    expect(FakeSocket.instances).toHaveLength(1);
+    expect(statusOf(views)).toBe("room too large");
+    connection.close();
+  });
 });
 
 describe("welcome hardening", () => {

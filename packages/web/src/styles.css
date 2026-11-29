@@ -138,6 +138,10 @@ button:focus-visible {
   background: #fca5a5;
 }
 
+.badge-failed {
+  background: #f87171;
+}
+
 .presence {
   position: absolute;
   z-index: 1;

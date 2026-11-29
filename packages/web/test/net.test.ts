@@ -1,4 +1,4 @@
-import { Doc, type Op } from "@collab-canvas/crdt";
+import { Doc, MAX_SERVER_FRAME_CHARS, type Op } from "@collab-canvas/crdt";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -18,8 +18,6 @@ import {
   PresenceThrottle,
   presenceDelay,
 } from "../src/presence.js";
-
-const MIB = 1024 * 1024;
 
 /** A real op produced by a fresh replica, so it passes the CRDT's own checks. */
 function sampleOp(replica: string): Op {
@@ -159,12 +157,28 @@ describe("parseServerFrame", () => {
     expect(parseServerFrame(JSON.stringify({ text: "no type" }))).toBeNull();
   });
 
-  it("accepts a frame of exactly 1 MiB and rejects one code unit more", () => {
+  it("accepts a frame of exactly the shared limit and rejects one code unit more", () => {
     const head = JSON.stringify({ type: "leave", replica: "beta" });
-    const exact = head + " ".repeat(MIB - head.length);
-    expect(exact).toHaveLength(MIB);
+    const exact = head + " ".repeat(MAX_SERVER_FRAME_CHARS - head.length);
+    expect(exact).toHaveLength(MAX_SERVER_FRAME_CHARS);
     expect(parseServerFrame(exact)).toEqual({ type: "leave", replica: "beta" });
     expect(parseServerFrame(exact + " ")).toBeNull();
+  });
+
+  it("accepts a room_too_large error frame", () => {
+    expect(
+      parseServerFrame(
+        JSON.stringify({
+          type: "error",
+          code: "room_too_large",
+          message: "the room has grown too large to join",
+        }),
+      ),
+    ).toEqual({
+      type: "error",
+      code: "room_too_large",
+      message: "the room has grown too large to join",
+    });
   });
 
   it("rejects a frame with a __proto__ key at the top level", () => {
@@ -283,6 +297,10 @@ describe("statusKind", () => {
     expect(statusKind("connecting")).toBe("connecting");
     expect(statusKind("online")).toBe("online");
     expect(statusKind("offline (retrying in 4s)")).toBe("offline");
+  });
+
+  it("maps a refused room to the failed kind, not to offline", () => {
+    expect(statusKind("room too large")).toBe("failed");
   });
 });
 

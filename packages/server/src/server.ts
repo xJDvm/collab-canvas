@@ -19,6 +19,8 @@ import type { Store } from "./store.js";
 
 /** RFC 6455 close code for a policy violation, used for every protocol-level rejection. */
 const CLOSE_POLICY = 1008;
+/** RFC 6455 close code for a message too big to process, used for an oversized room. */
+const CLOSE_TOO_BIG = 1009;
 /** RFC 6455 close code for a server that cannot take the connection now. */
 const CLOSE_TRY_AGAIN = 1013;
 /** RFC 6455 close code for an unexpected server-side failure. */
@@ -288,6 +290,13 @@ class Hub {
     } else if (result === "duplicate") {
       session.send(errorFrame("replica_in_use"));
       session.close(CLOSE_POLICY, "replica in use");
+    } else if (result === "too_large") {
+      if (room.size === 0) {
+        // Only a room this hello opened can be empty here; drop it so it holds no room slot.
+        this.#rooms.delete(room.name);
+      }
+      session.send(errorFrame("room_too_large"));
+      session.close(CLOSE_TOO_BIG, "room is too large");
     } else {
       session.send(errorFrame("room_full"));
       session.close(CLOSE_TRY_AGAIN, "room is full");

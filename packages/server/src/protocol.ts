@@ -1,5 +1,12 @@
 import { Buffer } from "node:buffer";
-import { validateOp, type DocSnapshot, type Op } from "@collab-canvas/crdt";
+import {
+  MAX_SERVER_FRAME_CHARS,
+  validateOp,
+  type DocSnapshot,
+  type Op,
+} from "@collab-canvas/crdt";
+
+export { MAX_SERVER_FRAME_CHARS };
 
 /** Largest accepted size of a text frame, in UTF-8 bytes. */
 const MAX_FRAME_BYTES = 64 * 1024;
@@ -21,6 +28,7 @@ export type ErrorCode =
   | "hello_required"
   | "rate_limited"
   | "room_full"
+  | "room_too_large"
   | "server_full"
   | "replica_in_use";
 
@@ -31,6 +39,7 @@ const ERROR_MESSAGES: Readonly<Record<ErrorCode, string>> = {
   hello_required: "the first frame must be hello",
   rate_limited: "too many operations, slow down",
   room_full: "the room is full",
+  room_too_large: "the room has grown too large to join",
   server_full: "the server has reached its room limit",
   replica_in_use: "this replica id is already in the room",
 };
@@ -67,7 +76,11 @@ export interface ServerPresenceFrame {
   readonly color: string;
 }
 
-/** Server sends the room snapshot and the ops applied since it was taken. */
+/**
+ * Server sends the room's full snapshot, which already includes every op applied so
+ * far, so `ops` is always empty. A welcome that would exceed
+ * {@link MAX_SERVER_FRAME_CHARS} is never sent.
+ */
 export interface WelcomeFrame {
   readonly type: "welcome";
   readonly snapshot: DocSnapshot;

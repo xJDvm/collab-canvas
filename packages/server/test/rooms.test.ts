@@ -1,11 +1,12 @@
-import { Doc, type Op } from "@collab-canvas/crdt";
+import { Doc, MAX_SERVER_FRAME_CHARS, type Op } from "@collab-canvas/crdt";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config.js";
 import { type ServerFrame } from "../src/protocol.js";
 import { TokenBucket } from "../src/rate-limit.js";
-import { Room, type RoomMember } from "../src/room.js";
+import { Room, type JoinResult, type RoomMember } from "../src/room.js";
 import { Store } from "../src/store.js";
+import { sizedStrokes } from "./helpers.js";
 
 /** A member that records every frame delivered to it, decoded. */
 class Recorder implements RoomMember {
@@ -387,5 +388,63 @@ describe("Room", () => {
     expect(bob.frames).toEqual([
       { type: "presence", replica: "alice", x: 1, y: 2, name: "A", color: "#ff0000" },
     ]);
+  });
+});
+
+/** Loads a room holding `ops` from a fresh in-memory store, as the server does on first join. */
+function roomOf(ops: readonly Op[]): Room {
+  const store = new Store(":memory:");
+  for (const op of ops) {
+    store.appendOp("sized", op);
+  }
+  const room = Room.load("sized", store, 50);
+  store.close();
+  return room;
+}
+
+/** Joins `room` as a member that keeps every raw frame it is sent, and reports the outcome. */
+function joinRaw(room: Room): { result: JoinResult; texts: string[] } {
+  const texts: string[] = [];
+  const result = room.join({
+    replica: "probe",
+    deliver: (text) => {
+      texts.push(text);
+    },
+  });
+  return { result, texts };
+}
+
+describe("Room.join welcome size", () => {
+  /** Stroke count whose welcome frame stays below the limit, so padding can reach it. */
+  const STROKES = 36;
+
+  it("welcomes a member whose welcome frame is exactly the limit", () => {
+    const base = joinRaw(roomOf(sizedStrokes(STROKES, 0))).texts[0];
+    expect(base).toBeDefined();
+    const extra = MAX_SERVER_FRAME_CHARS - (base?.length ?? 0);
+    expect(extra).toBeGreaterThan(0);
+
+    const { result, texts } = joinRaw(roomOf(sizedStrokes(STROKES, extra)));
+    expect(result).toBe("joined");
+    expect(texts[0]).toHaveLength(MAX_SERVER_FRAME_CHARS);
+  });
+
+  it("refuses a member whose welcome frame is one character over the limit", () => {
+    const base = joinRaw(roomOf(sizedStrokes(STROKES, 0))).texts[0];
+    const extra = MAX_SERVER_FRAME_CHARS - (base?.length ?? 0) + 1;
+
+    const room = roomOf(sizedStrokes(STROKES, extra));
+    const { result, texts } = joinRaw(room);
+    expect(result).toBe("too_large");
+    expect(texts).toEqual([]);
+    expect(room.size).toBe(0);
+  });
+
+  it("does not admit a refused member, so it is not relayed to", () => {
+    const room = roomOf(sizedStrokes(STROKES, 400_000));
+    const alice = new Recorder("alice");
+    expect(room.join(alice)).toBe("too_large");
+    expect(room.size).toBe(0);
+    expect(alice.frames).toEqual([]);
   });
 });

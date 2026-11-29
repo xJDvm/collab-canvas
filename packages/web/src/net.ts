@@ -10,6 +10,7 @@ import {
   type Shape,
   type ShapeInit,
   type UpdateOp,
+  MAX_SERVER_FRAME_CHARS,
 } from "@collab-canvas/crdt";
 import { isDisplayName } from "./identity.js";
 import { CursorTable, PresenceThrottle } from "./presence.js";
@@ -31,12 +32,6 @@ const COLOUR_PATTERN = /^#[0-9a-f]{6}$/;
 /** Largest coordinate accepted in a presence frame; the same bound the server enforces. */
 const MAX_COORDINATE = 1e6;
 
-/**
- * Largest server frame accepted, in UTF-16 code units. Counting code units is
- * cheaper than counting bytes; the limit is about 1 MiB of ASCII text.
- */
-const MAX_FRAME_LENGTH = 1024 * 1024;
-
 /** First reconnect delay, in milliseconds. Each failed attempt doubles it. */
 const BASE_RETRY_MS = 500;
 
@@ -55,12 +50,17 @@ const CURSOR_SWEEP_MS = 1000;
 
 /**
  * The state of the link, as the badge shows it. The offline state names the
- * delay before the next attempt, in whole seconds (rounded up).
+ * delay before the next attempt, in whole seconds (rounded up). The `room too
+ * large` state is final: the server refused the room and the client does not retry.
  */
-export type ConnectionStatus = "connecting" | "online" | `offline (retrying in ${number}s)`;
+export type ConnectionStatus =
+  | "connecting"
+  | "online"
+  | "room too large"
+  | `offline (retrying in ${number}s)`;
 
-/** The three states of {@link ConnectionStatus}, without the retry delay. */
-export type StatusKind = "connecting" | "online" | "offline";
+/** The kinds of {@link ConnectionStatus}, without the retry delay. */
+export type StatusKind = "connecting" | "online" | "offline" | "failed";
 
 /** Everything the UI needs to paint one frame of the session. */
 export interface ConnectionView {
@@ -160,12 +160,12 @@ function parseError(value: Record<string, unknown>): ServerFrame | null {
 
 /**
  * Parses a text frame from the server. Returns `null` for anything that is not
- * a JSON object, is longer than {@link MAX_FRAME_LENGTH}, contains a `__proto__`
+ * a JSON object, is longer than {@link MAX_SERVER_FRAME_CHARS}, contains a `__proto__`
  * key at any depth, has an unknown `type`, or fails the shape check of its type.
  * Never throws. Operations are checked later by `validateOp`.
  */
 export function parseServerFrame(data: unknown): ServerFrame | null {
-  if (typeof data !== "string" || data.length > MAX_FRAME_LENGTH) {
+  if (typeof data !== "string" || data.length > MAX_SERVER_FRAME_CHARS) {
     return null;
   }
   let value: unknown;
@@ -223,7 +223,15 @@ export function appendPending(pending: readonly Op[], op: Op): Op[] {
 
 /** The status shown for a given state, without the retry delay. */
 export function statusKind(status: ConnectionStatus): StatusKind {
-  return status === "connecting" || status === "online" ? status : "offline";
+  switch (status) {
+    case "connecting":
+    case "online":
+      return status;
+    case "room too large":
+      return "failed";
+    default:
+      return "offline";
+  }
 }
 
 /**
@@ -253,6 +261,8 @@ export class Connection implements Editor {
   #retryTimer: ReturnType<typeof setTimeout> | null = null;
   #sweepTimer: ReturnType<typeof setInterval> | null = null;
   #closed = false;
+  /** Set once the server refuses the room as too large; no further attempt is made. */
+  #refused = false;
 
   /** @throws {RangeError} If `options.replica` is not a valid replica id. */
   constructor(options: ConnectionOptions) {
@@ -369,7 +379,7 @@ export class Connection implements Editor {
     this.#socket = null;
     this.#joined = false;
     this.#cursors.clear();
-    if (this.#closed) {
+    if (this.#closed || this.#refused) {
       return;
     }
     const delay = backoffDelay(this.#attempt);
@@ -386,6 +396,13 @@ export class Connection implements Editor {
     this.#socket = null;
     socket?.close();
     this.#lost();
+  }
+
+  /** The server refused the room as too large to join. Shows the failure and stops retrying. */
+  #refuse(): void {
+    this.#refused = true;
+    this.#abandon();
+    this.#setStatus("room too large");
   }
 
   #receive(data: unknown): void {
@@ -409,7 +426,10 @@ export class Connection implements Editor {
         }
         break;
       case "error":
-        // Rejections are not shown; the replica keeps what it has.
+        // Other rejections are not shown; the replica keeps what it has.
+        if (frame.code === "room_too_large") {
+          this.#refuse();
+        }
         break;
     }
   }

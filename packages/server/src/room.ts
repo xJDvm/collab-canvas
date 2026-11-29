@@ -1,5 +1,9 @@
 import { Doc, type DocSnapshot, type Op } from "@collab-canvas/crdt";
-import { encodeServerFrame, type ClientPresenceFrame } from "./protocol.js";
+import {
+  encodeServerFrame,
+  MAX_SERVER_FRAME_CHARS,
+  type ClientPresenceFrame,
+} from "./protocol.js";
 import type { Store } from "./store.js";
 
 /** Replica id of the server's own document. The server applies ops but never authors them. */
@@ -13,8 +17,11 @@ export interface RoomMember {
   deliver(text: string): void;
 }
 
-/** Outcome of {@link Room.join}. */
-export type JoinResult = "joined" | "full" | "duplicate";
+/**
+ * Outcome of {@link Room.join}. `"too_large"` means the welcome frame for the current
+ * snapshot would exceed {@link MAX_SERVER_FRAME_CHARS}, so the member cannot be sent it.
+ */
+export type JoinResult = "joined" | "full" | "duplicate" | "too_large";
 
 /**
  * Outcome of {@link Room.submitOp}: `"accepted"` when the op was persisted, applied and
@@ -76,7 +83,9 @@ export class Room {
    * Adds `member` and sends it the current state. The welcome frame carries the
    * full snapshot of the document, so `ops` is always empty.
    * @returns `"duplicate"` if the replica is already a member, `"full"` if the room
-   *   is at capacity, otherwise `"joined"`. Nothing is sent on a rejected join.
+   *   is at capacity, `"too_large"` if the welcome frame would exceed
+   *   {@link MAX_SERVER_FRAME_CHARS}, otherwise `"joined"`. Nothing is sent and the
+   *   member is not added on a rejected join.
    */
   join(member: RoomMember): JoinResult {
     if (this.#members.has(member.replica)) {
@@ -85,8 +94,16 @@ export class Room {
     if (this.#members.size >= this.#maxMembers) {
       return "full";
     }
+    const welcome = encodeServerFrame({
+      type: "welcome",
+      snapshot: this.#doc.snapshot(),
+      ops: [],
+    });
+    if (welcome.length > MAX_SERVER_FRAME_CHARS) {
+      return "too_large";
+    }
     this.#members.set(member.replica, member);
-    member.deliver(encodeServerFrame({ type: "welcome", snapshot: this.#doc.snapshot(), ops: [] }));
+    member.deliver(welcome);
     return "joined";
   }
 

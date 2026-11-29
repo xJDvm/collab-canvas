@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadConfig, type Config } from "../src/config.js";
 import { createServer, type RunningServer } from "../src/server.js";
 import { Store } from "../src/store.js";
-import { frameOf, join, Peer, sleep, within } from "./helpers.js";
+import { frameOf, join, Peer, sizedStrokes, sleep, within } from "./helpers.js";
 
 const MAX_FRAME_BYTES = 64 * 1024;
 const CLOSE_NORMAL = 1000;
@@ -173,6 +173,30 @@ describe("createServer", () => {
     const welcome = frameOf(late.welcome, "welcome");
     expect(welcome.snapshot.shapes.map((shape) => shape.id)).toEqual([op.id]);
     expect(welcome.ops).toEqual([]);
+  });
+
+  it("refuses an oversized room with room_too_large and closes with 1009", async () => {
+    for (const op of sizedStrokes(40, 0)) {
+      store.appendOp("heavy", op);
+    }
+    const port = await start();
+    const peer = await connectTracked(port);
+    peer.send({ type: "hello", room: "heavy", replica: "replica-a" });
+    expect(frameOf(await peer.next(), "error").code).toBe("room_too_large");
+    expect(await within(peer.closeCode, 2000, "close after oversized welcome")).toBe(CLOSE_TOO_BIG);
+  });
+
+  it("frees the slot of a refused room, so the room limit still admits another room", async () => {
+    for (const op of sizedStrokes(40, 0)) {
+      store.appendOp("heavy", op);
+    }
+    const port = await start({ maxRooms: 1 });
+    const refused = await connectTracked(port);
+    refused.send({ type: "hello", room: "heavy", replica: "replica-a" });
+    expect(frameOf(await refused.next(), "error").code).toBe("room_too_large");
+
+    const light = await joinTracked(port, "light", "replica-b");
+    expect(light.welcome.type).toBe("welcome");
   });
 
   it("keeps rooms separate", async () => {
