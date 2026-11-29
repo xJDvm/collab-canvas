@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Doc, type Op } from "@collab-canvas/crdt";
+import { Doc, type Op, type Shape } from "@collab-canvas/crdt";
 import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { DEFAULT_SNAPSHOT_EVERY, Store } from "../src/index.js";
@@ -297,6 +297,208 @@ describe("Store: snapshots", () => {
 
   it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])("rejects snapshotEvery %s", (snapshotEvery) => {
     expect(() => new Store(":memory:", { snapshotEvery })).toThrow(RangeError);
+  });
+});
+
+/** Runs `fn` with a fresh temporary directory that is removed afterwards. */
+function withTempDir(fn: (dir: string) => void): void {
+  const dir = mkdtempSync(join(tmpdir(), "collab-store-"));
+  try {
+    fn(dir);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** Row counts and retained sequence numbers, read through a second handle. */
+const COUNT_SQL = {
+  ops: "SELECT COUNT(*) AS n FROM ops",
+  snapshots: "SELECT COUNT(*) AS n FROM snapshots",
+} as const;
+
+function countRows(probe: DatabaseSync, table: keyof typeof COUNT_SQL): number {
+  return Number(probe.prepare(COUNT_SQL[table]).get()?.n);
+}
+
+function retainedOpSeqs(probe: DatabaseSync): number[] {
+  return probe
+    .prepare("SELECT seq FROM ops ORDER BY seq")
+    .all()
+    .map((row) => Number(row.seq));
+}
+
+describe("Store: compaction", () => {
+  it("keeps the row count bounded after three snapshots", () => {
+    withTempDir((dir) => {
+      const path = join(dir, "compact.db");
+      const store = new Store(path, { snapshotEvery: 3 });
+      const probe = new DatabaseSync(path);
+      try {
+        const ops = makeOps("alice", 9);
+        for (const op of ops) {
+          store.appendOp("demo", op);
+          const seq = store.lastSeq("demo");
+          if (store.shouldSnapshot(seq)) {
+            store.saveSnapshot("demo", seq, `state-${seq}`);
+          }
+        }
+        expect(countRows(probe, "snapshots")).toBe(1);
+        expect(countRows(probe, "ops")).toBe(3);
+        expect(retainedOpSeqs(probe)).toEqual([7, 8, 9]);
+        expect(store.load("demo")).toEqual({ snapshot: { seq: 9, json: "state-9" }, ops: [], skipped: 0 });
+      } finally {
+        probe.close();
+        store.close();
+      }
+    });
+  });
+
+  it("keeps ops after the previous snapshot so the newest one can be loaded with them", () => {
+    const store = new Store(":memory:", { snapshotEvery: 3 });
+    try {
+      const ops = makeOps("alice", 8);
+      for (const op of ops) store.appendOp("demo", op);
+      store.saveSnapshot("demo", 3, "state-3");
+      store.saveSnapshot("demo", 6, "state-6");
+      expect(store.load("demo")).toEqual({ snapshot: { seq: 6, json: "state-6" }, ops: ops.slice(6), skipped: 0 });
+    } finally {
+      store.close();
+    }
+  });
+
+  it("does not compact when the first snapshot of a room is saved", () => {
+    const store = new Store(":memory:");
+    try {
+      const ops = makeOps("alice", 4);
+      for (const op of ops) store.appendOp("demo", op);
+      store.saveSnapshot("demo", 4, "state-4");
+      expect(store.load("demo").ops).toEqual([]);
+      expect(store.load("demo").snapshot).toEqual({ seq: 4, json: "state-4" });
+    } finally {
+      store.close();
+    }
+  });
+
+  it("does not drop ops needed by the newest snapshot when an older one is saved later", () => {
+    const store = new Store(":memory:");
+    try {
+      const ops = makeOps("alice", 9);
+      for (const op of ops) store.appendOp("demo", op);
+      store.saveSnapshot("demo", 6, "state-6");
+      store.saveSnapshot("demo", 3, "state-3");
+      expect(store.load("demo")).toEqual({ snapshot: { seq: 6, json: "state-6" }, ops: ops.slice(6), skipped: 0 });
+    } finally {
+      store.close();
+    }
+  });
+
+  it("keeps the newest snapshot when the same seq is saved again", () => {
+    const store = new Store(":memory:");
+    try {
+      const ops = makeOps("alice", 9);
+      for (const op of ops) store.appendOp("demo", op);
+      store.saveSnapshot("demo", 3, "state-3");
+      store.saveSnapshot("demo", 6, "first");
+      store.saveSnapshot("demo", 6, "second");
+      expect(store.load("demo")).toEqual({ snapshot: { seq: 6, json: "second" }, ops: ops.slice(6), skipped: 0 });
+    } finally {
+      store.close();
+    }
+  });
+
+  it("compacts each room independently", () => {
+    withTempDir((dir) => {
+      const path = join(dir, "rooms.db");
+      const store = new Store(path, { snapshotEvery: 2 });
+      const probe = new DatabaseSync(path);
+      try {
+        const ops = makeOps("alice", 4);
+        for (const op of ops) store.appendOp("a", op);
+        store.appendOp("b", ops[0] as Op);
+        store.saveSnapshot("b", 1, "b-state");
+        store.saveSnapshot("a", 2, "a-2");
+        store.saveSnapshot("a", 4, "a-4");
+        expect(countRows(probe, "snapshots")).toBe(2);
+        expect(store.load("a")).toEqual({ snapshot: { seq: 4, json: "a-4" }, ops: [], skipped: 0 });
+        expect(store.load("b")).toEqual({ snapshot: { seq: 1, json: "b-state" }, ops: [], skipped: 0 });
+      } finally {
+        probe.close();
+        store.close();
+      }
+    });
+  });
+
+  it("property: reopening a compacted store rebuilds the same visible shapes", () => {
+    withTempDir((dir) => {
+      let run = 0;
+      fc.assert(
+        fc.property(
+          fc.integer({ min: 1, max: 5 }),
+          fc.array(
+            fc.record({
+              action: fc.constantFrom("create", "update", "delete"),
+              pick: fc.nat(),
+              x: fc.integer({ min: -100, max: 100 }),
+              fill: fc.constantFrom("#ff0000", "#00ff00", "#0000ff"),
+            }),
+            { maxLength: 40 },
+          ),
+          (snapshotEvery, actions) => {
+            const path = join(dir, `prop-${run++}.db`);
+            const author = new Doc("alice");
+            const server = new Doc("server");
+            const store = new Store(path, { snapshotEvery });
+            const probe = new DatabaseSync(path);
+            let before: Shape[];
+            try {
+              for (const action of actions) {
+                const live = author.visibleShapes();
+                const target = live[action.pick % Math.max(live.length, 1)];
+                const op: Op =
+                  action.action === "create" || target === undefined
+                    ? author.createShape({
+                        kind: "rect",
+                        x: action.x,
+                        y: 0,
+                        w: 10,
+                        h: 10,
+                        fill: action.fill,
+                        stroke: "#000000",
+                        z: action.pick % 1000,
+                      })
+                    : action.action === "update"
+                      ? author.updateShape(target.id, { x: action.x, fill: action.fill })
+                      : author.deleteShape(target.id);
+                expect(store.appendOp("demo", op)).toBe(true);
+                expect(server.apply(op)).toBe(true);
+                const seq = store.lastSeq("demo");
+                if (store.shouldSnapshot(seq)) {
+                  store.saveSnapshot("demo", seq, JSON.stringify(server.snapshot()));
+                }
+                expect(countRows(probe, "ops")).toBeLessThan(2 * snapshotEvery);
+                expect(countRows(probe, "snapshots")).toBeLessThanOrEqual(1);
+              }
+              before = server.visibleShapes();
+            } finally {
+              probe.close();
+              store.close();
+            }
+
+            const reopened = new Store(path, { snapshotEvery });
+            try {
+              const loaded = reopened.load("demo");
+              expect(loaded.skipped).toBe(0);
+              const rebuilt =
+                loaded.snapshot === null ? new Doc("server") : Doc.fromSnapshot("server", JSON.parse(loaded.snapshot.json));
+              for (const op of loaded.ops) rebuilt.apply(op);
+              expect(rebuilt.visibleShapes()).toEqual(before);
+            } finally {
+              reopened.close();
+            }
+          },
+        ),
+      );
+    });
   });
 });
 

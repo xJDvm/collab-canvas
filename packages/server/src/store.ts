@@ -55,6 +55,9 @@ export class Store {
   readonly #lastSeq: StatementSync;
   readonly #latestSnapshot: StatementSync;
   readonly #insertSnapshot: StatementSync;
+  readonly #previousSnapshot: StatementSync;
+  readonly #deleteOpsUpTo: StatementSync;
+  readonly #deleteSnapshotsBefore: StatementSync;
   readonly #opsAfter: StatementSync;
 
   /**
@@ -87,6 +90,11 @@ export class Store {
       this.#insertSnapshot = this.#db.prepare(
         "INSERT OR REPLACE INTO snapshots (room, seq, json) VALUES (?, ?, ?)",
       );
+      this.#previousSnapshot = this.#db.prepare(
+        "SELECT MAX(seq) AS seq FROM snapshots WHERE room = ? AND seq < ?",
+      );
+      this.#deleteOpsUpTo = this.#db.prepare("DELETE FROM ops WHERE room = ? AND seq <= ?");
+      this.#deleteSnapshotsBefore = this.#db.prepare("DELETE FROM snapshots WHERE room = ? AND seq < ?");
       this.#opsAfter = this.#db.prepare("SELECT seq, json FROM ops WHERE room = ? AND seq > ? ORDER BY seq");
     } catch (error) {
       this.#db.close();
@@ -118,13 +126,31 @@ export class Store {
   /**
    * Stores the serialised document state of `room` as of operation `seq`.
    * Saving the same `seq` twice replaces the earlier snapshot.
+   *
+   * The log is compacted in the same transaction: once the snapshot is stored, the
+   * snapshot it supersedes (the previous one, and any older one) and every operation
+   * at or before that previous snapshot are deleted. The newest snapshot and all
+   * operations after the previous snapshot are kept, so {@link Store.load} still
+   * rebuilds the same document.
    * @throws RangeError if `seq` is not a non-negative safe integer.
    */
   saveSnapshot(room: string, seq: number, json: string): void {
     if (!Number.isSafeInteger(seq) || seq < 0) {
       throw new RangeError(`seq must be a non-negative integer, got ${seq}`);
     }
-    this.#insertSnapshot.run(room, seq, json);
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const previous = this.#previousSnapshot.get(room, seq)?.seq;
+      this.#insertSnapshot.run(room, seq, json);
+      if (typeof previous === "number") {
+        this.#deleteOpsUpTo.run(room, previous);
+        this.#deleteSnapshotsBefore.run(room, seq);
+      }
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   /**
