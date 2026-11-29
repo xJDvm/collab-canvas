@@ -1,6 +1,6 @@
 {
   "name": "@collab-canvas/server",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@collab-canvas/crdt": "0.1.0",
+    "@collab-canvas/crdt": "0.2.0",
     "ws": "8.22.2"
   },
   "devDependencies": {
