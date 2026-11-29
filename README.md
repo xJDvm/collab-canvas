@@ -38,7 +38,7 @@ Modules (npm workspaces):
 
 ## Quick start
 
-Requires Node.js 22.13 or newer. The server uses the built-in `node:sqlite` module, which needs Node 22.13 at minimum. On Node 22 it prints an `ExperimentalWarning` about SQLite at startup; this is expected. The root `package.json` declares `"engines": { "node": ">=22" }`, which is looser than the real minimum; tightening it to `>=22.13` is a known gap (see Limitations).
+Requires Node.js 22.13 or newer. The server uses the built-in `node:sqlite` module, which needs Node 22.13 at minimum. On Node 22 it prints an `ExperimentalWarning` about SQLite at startup; this is expected. The root `package.json` declares the same minimum in `engines`.
 
 ```sh
 npm ci
@@ -52,8 +52,6 @@ Then open http://127.0.0.1:5173/#room=demo in two browser tabs and draw in one o
 The server reads three environment variables, all optional: `HOST` (default `127.0.0.1`), `PORT` (default `8787`) and `DB_PATH` (default `./collab-canvas.db`). The Vite proxy target is not derived from them; if you change `HOST` or `PORT`, change `vite.config.ts` as well.
 
 ## Usage
-
-The board can be exported: the **Export SVG** toolbar button downloads `whiteboard.svg`, a drawing of the current visible shapes with a viewBox fitted to them and a margin. It contains no history.
 
 The CRDT can be used without the server. This example runs inside the monorepo, because `@collab-canvas/crdt` is a private workspace package and is not published:
 
@@ -86,6 +84,20 @@ Wire protocol (JSON text frames). A client joins a room and then sends operation
 ```
 
 After a valid `hello`, the server replies with `welcome`. Its `snapshot` field is the full current state of the room, and its `ops` field is always an empty array. The server then relays `op`, `presence` and `leave` frames, and sends `error` with a fixed message and a code (`invalid_frame`, `invalid_op`, `hello_required`, `rate_limited`, `room_full`, `room_too_large`, `replica_in_use`, `server_full`). An `invalid_op` error for an operation may carry `opId`, the id of the rejected operation; the client removes that operation from its outbox. Servers that predate `opId` omit it, and the client then drops the head of its queue instead.
+
+## Export SVG
+
+The **Export SVG** toolbar button downloads `whiteboard.svg`, a drawing of the shapes visible on the board. The viewBox is fitted to the drawing with a margin. Strokes include their `dx` and `dy` offsets. Shapes with non-finite geometry are left out, and colours that are not `#rrggbb` are written as `none`. The file contains no history: it is the board at the current position only.
+
+## Time travel
+
+The history slider at the bottom of the page shows the board as it was at an earlier point of the session.
+
+- Dragging the slider to a position shows the board at that position. The board is read-only while a past position is on screen: tools and edits are disabled.
+- The **Live** button returns to the current board, and editing is enabled again. Moving the slider to its right end does not leave the read-only view.
+- The history starts from the snapshot the server welcomed the client with, and records the operations applied after it. It holds at most 20 000 operations. Once full, later operations are not recorded, so the slider stops at that point while the live board keeps updating.
+- A reconnect starts a new history. Positions from the previous connection are discarded.
+- A checkpoint, a full copy of the board, is taken every 500 operations. Rebuilding a position replays at most 499 operations from the nearest checkpoint.
 
 ## Commands
 
@@ -158,7 +170,7 @@ Defaults come from `packages/server/src/config.ts` unless noted.
 - **`packages/crdt`** (Vitest and fast-check): clock ordering, each operation type, the convergence and idempotence properties, snapshot round trips, and validator tests with generated inputs.
 - **`packages/server`** (Vitest): frame parsing, the token bucket, configuration, the SQLite store (round trips and snapshots), room behaviour, and integration tests over real WebSocket connections.
 - **`packages/web`** (Vitest): session logic, reconnection, identity, rendering helpers and pointer tools.
-- **`e2e`** (Playwright, Chromium): `two-clients.spec.ts` runs two browser contexts in one room. One draws a rectangle, the other sees it and moves it, and each page's presence list shows the other user. `screenshots.spec.ts` drives the same kind of session and writes `docs/screenshot.png`.
+- **`e2e`** (Playwright, Chromium): `two-clients.spec.ts` runs two browser contexts in one room. One draws a rectangle, the other sees it and moves it, and each page's presence list shows the other user. `export-and-history.spec.ts` checks the SVG download and the time-travel slider. `screenshots.spec.ts` drives the same kind of session and writes `docs/screenshot.png`.
 - CI runs typecheck, lint, the unit tests, the client build and `npm audit` on Node 22 and 24, and the e2e suite on Node 22. See `.github/workflows/ci.yml`.
 
 No benchmarks have been run. This repository makes no throughput or latency claims.
@@ -174,10 +186,10 @@ No benchmarks have been run. This repository makes no throughput or latency clai
 - **Room-level denial of service.** Every accepted operation adds its id to the room's seen set, and the welcome snapshot carries that set. One member can therefore keep sending operations (60 per second sustained per connection) and push a room's welcome toward the 1 MiB cap. Once it is over the cap, new joins get `room_too_large`, while existing members keep working. Apart from that cap, the room's state has no size limit.
 - **Compaction keeps only recent history.** After each snapshot, older operations and older snapshots are deleted, so the log does not hold the full history of a room. Anything that needs older operations cannot be rebuilt from the database.
 - **Compaction weakens duplicate detection for old operations.** The unique constraint on op ids covers only the rows still in the log. A client that resends an operation whose row was compacted gets a new log row. The document ignores the replay, because its seen set is kept in the snapshot, so the operation is not broadcast. The log is therefore not deduplicated.
+- **Time-travel history is capped and lives in the browser.** Each client records at most 20 000 operations per session, and the slider covers only those. The history is not saved, and a reconnect discards it. Checkpoints are full copies of the board, one every 500 operations, so a client holds up to 41 board copies at the cap (the starting board plus one per 500 operations). Their memory cost grows with the size of the board. This has not been measured.
 - **Limits are fixed.** Only `HOST`, `PORT` and `DB_PATH` can be set from the environment. The connection, room, per-IP and welcome limits take the defaults in `packages/server/src/config.ts`.
 - **Joins are refused above 1 MiB.** The welcome frame carries the whole snapshot. When it would exceed `MAX_SERVER_FRAME_CHARS` (1 MiB of UTF-16 code units, shared by client and server), the server sends `room_too_large` and closes the connection with 1009. The client then shows the `room too large` state and does not reconnect. Other rooms are not affected.
 - **No schema migrations.** SQLite tables are created with `CREATE TABLE IF NOT EXISTS`. A database written by a future version is not upgraded automatically.
-- **Node version is not enforced.** `node:sqlite` needs Node 22.13 or newer, but the root `package.json` declares `"engines": { "node": ">=22" }`. Tightening it to `>=22.13` is a known gap.
 - **Replica ids are unique only among current members.** A replica id is rejected while another connection with that id is in the room. Once that member leaves, the id can be used again.
 - **The dev proxy target is fixed.** The Vite proxy for `/ws` points at `127.0.0.1:8787` in `packages/web/vite.config.ts`, so a server started with a different `PORT` or `HOST` is not reachable through the dev server until that file is changed.
 
@@ -186,7 +198,6 @@ No benchmarks have been run. This repository makes no throughput or latency clai
 Planned for later versions, in no fixed order:
 
 - Offline edits and reconnection with per-replica version vectors and delta sync.
-- A time-travel slider over the operation log.
 - Per-user undo.
 - Latency and throughput metrics, measured rather than estimated.
 - Dockerfile and Compose setup.

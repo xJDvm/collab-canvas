@@ -12,7 +12,7 @@ What it shows a senior reviewer: applied distributed-systems reasoning (causalit
 - Tests: unit + fast-check convergence properties (crdt), server integration tests over real sockets, one Playwright e2e with two browser contexts that converge.
 - `npm run dev` starts server + web. README with screenshots captured by Playwright. CI on Node 22 and 24.
 
-**Later nights:** offline edits + reconnection with per-replica version vectors and delta sync, time-travel slider over the op log, per-user undo, latency metrics, Dockerfile/compose.
+**Later nights:** offline edits + reconnection with per-replica version vectors and delta sync, per-user undo, latency metrics, Dockerfile/compose. (Time-travel slider and SVG export shipped in 0.2.0.)
 
 ## Architecture
 ```
@@ -22,7 +22,7 @@ packages/
   web/     src/{main.tsx, App.tsx, net.ts, render.ts, tools.ts, styles.css}
 e2e/       two-clients.spec.ts, screenshots.spec.ts
 ```
-npm workspaces, TypeScript `strict` everywhere, ESM, `engines.node >=22`.
+npm workspaces, TypeScript `strict` everywhere, ESM, `engines.node >=22.13`.
 
 ```mermaid
 flowchart LR
@@ -78,6 +78,15 @@ JSON text frames, max 64 KiB. Client → server: `hello {room, replica}`, `op {o
 - `render.ts`: pure function `draw(ctx, shapes, selection, cursors)`; devicePixelRatio aware.
 - `tools.ts`: pointer state machine for rect/ellipse/pen/select (drag to move, Delete key removes, palette changes fill).
 - UI: toolbar, color palette, room name in URL hash (`#room=demo`), presence list, connection badge. `data-testid` on toolbar buttons and the canvas for e2e; `window.__ccDebug.shapes()` exposed only when `import.meta.env.DEV` for e2e assertions.
+
+## Night 2 extensions
+- **Authorship** (`packages/server/src/server.ts`): an operation whose `stamp.replica` differs from the connection's replica is rejected with `invalid_op`. This stops accidental mixing of ids across connections. It does not stop impersonation, because the replica id is chosen by the client and nothing verifies it.
+- **Limits**: 20 connections per remote address (TCP peer address), 1000 rooms, and a 1 MiB cap on the welcome frame in UTF-16 code units. A join that would exceed the welcome cap is refused with `room_too_large`. The cap is checked before the member joins, so existing members are not affected. Trade-off: the welcome carries the full snapshot, so the cap bounds the room size that can be joined.
+- **Log compaction** (`packages/server/src/store.ts`): a snapshot every 500 operations per room. After each snapshot, older operations and snapshots are deleted, and the newest snapshot plus the operations after the one before it are kept. Trade-off: the log no longer holds full history, and the unique op-id constraint only covers rows still present. Duplicates of compacted operations are caught by the document's seen set (carried in the snapshot), so they are not broadcast, but they are written to the log again.
+- **Client outbox**: an `invalid_op` error with `opId` removes exactly that operation from the pending queue. Without `opId` (older servers), the head of the queue is dropped. Trade-off: the rejected operation stays in the local document and is never sent.
+- **Stroke moves** (`dx`, `dy`): strokes move by writing two more LWW registers instead of editing their immutable points. This keeps the create operation the only writer of points, so the convergence rules do not change. Rendering, hit testing and SVG export add the offsets.
+- **Time travel** (`packages/web/src/history.ts`): the client records the operations it applies after each welcome. Positions are rebuilt from checkpoints every 500 operations, so a position replays at most 499 operations. The history stops recording at 20 000 operations and is discarded on reconnect. Trade-off: each checkpoint is a full snapshot copy, so memory grows with the number of checkpoints (up to 41 at the cap) and with board size. History lives only in the browser session and is not persisted on the server.
+- **SVG export** (`packages/web/src/svg.ts`): a pure function from the visible shapes to markup. Text and colours are escaped or validated, so the file carries no script and no arbitrary attribute values.
 
 ## Testing
 - **crdt** (vitest + fast-check): clock ordering; each op type; property: 3 replicas generate random ops, every replica receives all ops in a random order with random duplicates → identical snapshots; property: snapshot round-trip; validator rejects fuzzed garbage without throwing.
