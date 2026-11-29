@@ -29,6 +29,13 @@ class Recorder implements RoomMember {
   }
 }
 
+/** A store whose snapshot writes always fail, as when the disk is full. */
+class SnapshotFailingStore extends Store {
+  override saveSnapshot(): void {
+    throw new Error("disk full");
+  }
+}
+
 /** Returns `count` distinct create ops authored by `replica`, with unique op ids. */
 function makeOps(replica: string, count: number): Op[] {
   const doc = new Doc(replica);
@@ -312,6 +319,42 @@ describe("Room", () => {
     expect(room.submitOp("alice", op)).toBe("accepted");
     expect(room.submitOp("alice", op)).toBe("duplicate");
     expect(bob.takeOps()).toEqual([op]);
+  });
+
+  it("reports a replay of a compacted op as a duplicate without broadcasting it", () => {
+    const store = new Store(":memory:", { snapshotEvery: 2 });
+    const room = Room.load("demo", store, 50);
+    const alice = new Recorder("alice");
+    const bob = new Recorder("bob");
+    room.join(alice);
+    room.join(bob);
+    const ops = makeOps("alice", 4);
+    for (const op of ops) {
+      expect(room.submitOp("alice", op)).toBe("accepted");
+    }
+    bob.frames.length = 0;
+
+    expect(store.load("demo").ops).toEqual([]);
+    const [oldest] = ops;
+    if (oldest === undefined) throw new Error("fixture missing");
+    expect(room.submitOp("alice", oldest)).toBe("duplicate");
+    expect(bob.takeOps()).toEqual([]);
+  });
+
+  it("accepts and broadcasts an op even when its snapshot cannot be saved", () => {
+    const store = new SnapshotFailingStore(":memory:", { snapshotEvery: 1 });
+    const room = Room.load("demo", store, 50);
+    const alice = new Recorder("alice");
+    const bob = new Recorder("bob");
+    room.join(alice);
+    room.join(bob);
+    bob.frames.length = 0;
+
+    const [op] = makeOps("alice", 1);
+    if (op === undefined) throw new Error("fixture missing");
+    expect(room.submitOp("alice", op)).toBe("accepted");
+    expect(bob.takeOps()).toEqual([op]);
+    expect(store.load("demo").ops).toEqual([op]);
   });
 
   it("refuses an op the document cannot apply without broadcasting it or failing the room", () => {

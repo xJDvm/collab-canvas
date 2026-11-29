@@ -25,8 +25,9 @@ export type JoinResult = "joined" | "full" | "duplicate" | "too_large";
 
 /**
  * Outcome of {@link Room.submitOp}: `"accepted"` when the op was persisted, applied and
- * broadcast; `"duplicate"` when its id is already recorded in the room; `"invalid"` when
- * it was recorded but the document refused to apply it.
+ * broadcast; `"duplicate"` when the op was already applied to the room, whether its row
+ * is still in the log or was compacted away; `"invalid"` when it was recorded but the
+ * document refused to apply it.
  */
 export type SubmitResult = "accepted" | "duplicate" | "invalid";
 
@@ -123,19 +124,32 @@ export class Room {
    * a duplicate. If the document refuses it, the row stays in the log, is never
    * broadcast, and {@link Room.load} skips it on every later load, so memory and log
    * agree. Nothing is broadcast and the caller gets `"invalid"`; the room is not affected.
+   *
+   * Compaction can remove the row of an applied op, so the store may accept a replay.
+   * The document still knows the id, so the replay is reported as `"duplicate"` and
+   * not broadcast.
    */
   submitOp(replica: string, op: Op): SubmitResult {
     if (!this.#store.appendOp(this.name, op)) {
       return "duplicate";
     }
     try {
-      this.#doc.apply(op);
+      if (!this.#doc.apply(op)) {
+        return "duplicate";
+      }
     } catch {
       return "invalid";
     }
     const seq = this.#store.lastSeq(this.name);
     if (this.#store.shouldSnapshot(seq)) {
-      this.#store.saveSnapshot(this.name, seq, JSON.stringify(this.#doc.snapshot()));
+      const json = JSON.stringify(this.#doc.snapshot());
+      try {
+        this.#store.saveSnapshot(this.name, seq, json);
+      } catch {
+        // The op is already in the log and applied in memory, so peers must still
+        // receive it. A missed snapshot only postpones compaction: the log still
+        // rebuilds the same document in Room.load.
+      }
     }
     this.#broadcast(encodeServerFrame({ type: "op", op }), replica);
     return "accepted";
